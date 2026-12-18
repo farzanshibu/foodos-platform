@@ -18,6 +18,7 @@ import { limitFor, RESOURCES, type ResourceKey } from "@foodos/registry";
 
 import { cn } from "../lib/utils";
 import { useUsageLabel } from "./price-gate";
+import { Progress } from "./ui/progress";
 import { useViewer } from "./viewer";
 
 export function UsageMeter({
@@ -34,7 +35,7 @@ export function UsageMeter({
   const used = entitlements.usage[resource] ?? 0;
 
   return (
-    <div className={cn("space-y-1.5", className)}>
+    <div className={cn("flex flex-col gap-1.5", className)}>
       <div className="flex items-baseline justify-between gap-3 text-sm">
         <span className="truncate">{RESOURCES[resource].label}</span>
         <span className="shrink-0 font-mono text-muted-foreground text-xs tabular-nums">
@@ -42,29 +43,19 @@ export function UsageMeter({
         </span>
       </div>
       {typeof limit === "number" ? (
-        <div
-          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={limit}
-          aria-valuenow={used}
+        <Progress
+          value={Math.min(100, Math.round((used / limit) * 100))}
           aria-label={`${RESOURCES[resource].label}: ${label}`}
-        >
-          {/* The inline style carries a computed width, never a colour - the token rule is
-              about colour, and a percentage cannot be expressed as a utility class. */}
-          <div
-            className={cn(
-              // Width, not transform: the bar is a value, and a scaled bar rounds its own cap. It
-              // is the one place the layout-property rule is relaxed, and it animates once when
-              // fresh usage arrives, not on a gesture.
-              "h-full rounded-full transition-[width] duration-[var(--duration-sheet)] ease-[var(--ease-out)]",
-              // Near the ceiling is a warning, at it is a refusal waiting to happen. Colour
-              // is a second signal here; the label beside it already says the numbers.
-              used >= limit ? "bg-destructive" : used / limit >= 0.85 ? "bg-warning" : "bg-primary",
-            )}
-            style={{ width: `${String(Math.min(100, Math.round((used / limit) * 100)))}%` }}
-          />
-        </div>
+          // Near the ceiling is a warning, at it is a refusal waiting to happen. Colour is a
+          // second signal here; the label beside it already says the numbers.
+          className={cn(
+            used >= limit
+              ? "**:data-[slot=progress-indicator]:bg-destructive"
+              : used / limit >= 0.85
+                ? "**:data-[slot=progress-indicator]:bg-warning"
+                : undefined,
+          )}
+        />
       ) : null}
     </div>
   );

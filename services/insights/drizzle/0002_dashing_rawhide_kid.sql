@@ -1,0 +1,2 @@
+CREATE INDEX "ins_event_org_occurred_idx" ON "ins_event" USING btree ("organization_id","occurred_at");--> statement-breakpoint
+CREATE INDEX "ins_fact_placed_idx" ON "ins_order_fact" USING btree ("placed_at");

@@ -12,8 +12,6 @@
 import { readSettlement, verifySignature } from "@/gateway/payment-webhook";
 import { reconcilePayment } from "@/gateway/public-call";
 
-export const runtime = "nodejs";
-
 export async function POST(request: Request): Promise<Response> {
   const raw = await request.text();
 

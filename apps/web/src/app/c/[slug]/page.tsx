@@ -36,7 +36,12 @@
  * HOW    Every failure renders the same screen. A slug that does not exist, one belonging to
  *        another organisation and a qr service that is down are indistinguishable from out
  *        here, so the page cannot be used to find out which.
- * WHERE  apps/web/src/features/qr/hosted-card.tsx, services/qr/src/card.handlers.ts
+ * HOW    A visitor without access to card designs goes to the role-home entry, which sends
+ *        them wherever their role starts, rather than to a page that may not be theirs.
+ * HOW    The page's words follow the language picked in its header, seeded from the request
+ *        so the streamed HTML is already in it (GuestLocaleProvider).
+ * WHERE  apps/web/src/features/qr/hosted-card.tsx, services/qr/src/card.handlers.ts,
+ *        apps/web/src/components/nav-links.ts (HOME_ENTRY)
  */
 import { identify } from "@foodos/auth";
 import { grantOf, navAccess, permissionsFor } from "@foodos/registry";
@@ -44,12 +49,14 @@ import { ViewerProvider } from "@foodos/ui/viewer";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { HOME_ENTRY } from "@/components/nav-links";
 import { HostedCard } from "@/features/qr/hosted-card";
 import { CardUnavailable } from "@/features/qr/scan-failed";
+import { LocaleBoot } from "@/features/table/i18n/locale-boot";
+import { GuestLocaleProvider } from "@/features/table/i18n/locale-provider";
+import { requestLocale } from "@/features/table/i18n/request-locale";
 import { gatewayDeps } from "@/gateway/deps";
 import { api } from "@/trpc/server";
-
-export const dynamic = "force-dynamic";
 
 export default async function HostedCardPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
@@ -61,25 +68,36 @@ export default async function HostedCardPage({ params }: { params: Promise<{ slu
   /** Rank and roster together, because a call site that took only the role forgot the stations. */
   const grant = grantOf(identity.role, identity.stations);
   const access = navAccess("cardDesign", grant, entitlements);
-  if (!access.visible) redirect("/projects");
+  if (!access.visible) redirect(HOME_ENTRY);
   if (access.locked) redirect("/billing?locked=cardDesign");
+
+  const locale = await requestLocale();
+  const unavailable = (
+    <GuestLocaleProvider initial={locale}>
+      <LocaleBoot />
+      <CardUnavailable />
+    </GuestLocaleProvider>
+  );
 
   let page: Awaited<ReturnType<typeof api.cardDesign.list>>;
   try {
     page = await api.cardDesign.list({ slug, limit: 1, cursor: null });
   } catch {
-    return <CardUnavailable />;
+    return unavailable;
   }
 
   /** `noUncheckedIndexedAccess`: an empty page and a refused one arrive at the same screen. */
   const design = page.items[0];
-  if (design === undefined) return <CardUnavailable />;
+  if (design === undefined) return unavailable;
 
   return (
-    <ViewerProvider
-      value={{ entitlements, permissions: permissionsFor(grant), role: identity.role }}
-    >
-      <HostedCard design={design} />
-    </ViewerProvider>
+    <GuestLocaleProvider initial={locale}>
+      <LocaleBoot />
+      <ViewerProvider
+        value={{ entitlements, permissions: permissionsFor(grant), role: identity.role }}
+      >
+        <HostedCard design={design} />
+      </ViewerProvider>
+    </GuestLocaleProvider>
   );
 }

@@ -1,5 +1,6 @@
 /**
- * SOT: orders-contract, cart-contract, order-contract, kitchen-contract, payment-contract
+ * SOT: orders-contract, cart-contract, order-contract, kitchen-contract, payment-contract,
+ *      tip-percent, serve-timing
  * WHAT   Input and output schemas for a cart, the order it becomes, the ticket the kitchen
  *        sees and the payment that confirms it.
  * WHY    There is no price field in any input in this file, and that is the whole point. The
@@ -13,6 +14,7 @@
 import { z } from "zod";
 
 import { wireDate } from "../wire";
+import { PLACE_KINDS } from "./floor.contract";
 import { cartLineInput, pricedCartDto, pricedLineDto } from "./pricing.contract";
 
 export const ORDER_TYPES = ["dine_in", "takeaway", "pickup", "delivery"] as const;
@@ -41,6 +43,39 @@ export const PAYMENT_STATUSES = [
   "failed",
 ] as const;
 export const PAYMENT_METHODS = ["upi", "card", "netbanking", "wallet", "cash"] as const;
+
+/**
+ * When the kitchen should send an order out. `asap` is every order a restaurant has ever
+ * taken; `interval` is a cinema seat ordering ahead for the break, so the kitchen holds it
+ * rather than delivering into the middle of the film. It is a timing, not a status: the order
+ * still walks the same transitions, and the pass decides when "the interval" has arrived.
+ */
+export const SERVE_TIMINGS = ["asap", "interval"] as const;
+export type ServeTiming = (typeof SERVE_TIMINGS)[number];
+
+/**
+ * A tip is chosen as one of these percentages, never typed as an amount. This file's rule is
+ * that no input carries money, and a percentage keeps it: the service computes the paise from
+ * the order it priced itself, so the only number a caller can choose is one of four.
+ */
+export const TIP_PERCENTS = [0, 5, 10, 15] as const;
+export type TipPercent = (typeof TIP_PERCENTS)[number];
+
+/**
+ * The one tip formula, shared so the basket's preview and the service's stored figure cannot
+ * disagree. Taken on the food after discount - a tip on tax or on a service charge is a tip on
+ * a tip - and rounded to the nearest whole paise.
+ */
+export function tipPaiseFor(
+  subtotalPaise: number,
+  discountPaise: number,
+  percent: TipPercent,
+): number {
+  const base = Math.max(0, subtotalPaise - discountPaise);
+  return Math.round((base * percent) / 100);
+}
+
+const tipPercent = z.union([z.literal(0), z.literal(5), z.literal(10), z.literal(15)]);
 export const KITCHEN_STATUSES = [
   "pending",
   "accepted",
@@ -172,7 +207,7 @@ export const cartDto = z.object({
   placeId: z.string().nullable(),
   /** Snapshotted when staff allocate, so the guest is told where to go, not just an id. */
   placeLabel: z.string().nullable(),
-  placeKind: z.enum(["table", "seat"]).nullable(),
+  placeKind: z.enum(PLACE_KINDS).nullable(),
   status: z.enum(CART_STATUSES),
   guestName: z.string().nullable(),
   orderType: z.enum(ORDER_TYPES),
@@ -311,8 +346,16 @@ export const orderDto = z.object({
   branchId: z.string(),
   placeId: z.string().nullable(),
   placeLabel: z.string().nullable(),
+  /**
+   * Whether `placeLabel` names a table or a seat, so a staff screen says "Seat J12" rather
+   * than calling every place a table. Snapshotted with the label and refreshed when staff move
+   * the order. Null when there is no place, and for orders placed before it was recorded -
+   * show the label alone then, never a guessed noun.
+   */
+  placeKind: z.enum(PLACE_KINDS).nullable(),
   customerId: z.string().nullable(),
   guestName: z.string().nullable(),
+  /** Stored through `normalizePhone`, so it reads "+919876543210" however it was typed. */
   guestPhone: z.string().nullable(),
   orderNumber: z.string(),
   orderType: z.enum(ORDER_TYPES),
@@ -325,10 +368,13 @@ export const orderDto = z.object({
   taxPaise: nonNegativePaise,
   serviceChargePaise: nonNegativePaise,
   packagingPaise: nonNegativePaise,
+  /** Already inside totalPaise. Zero when the diner chose no tip. */
+  tipPaise: nonNegativePaise,
   totalPaise: nonNegativePaise,
   currency: z.string(),
   couponCode: z.string().nullable(),
   notes: z.string().nullable(),
+  serveTiming: z.enum(SERVE_TIMINGS),
   cancellationReason: z.string().nullable(),
   placedAt: wireDate,
   acceptedAt: wireDate.nullable(),
@@ -374,6 +420,14 @@ export const orderContract = {
         lines: z.array(cartLineInput).max(50).default([]),
         couponCode: z.string().max(30).optional(),
         notes: z.string().max(500).optional(),
+        /** A percentage, never an amount - see TIP_PERCENTS. Omitted means no tip. */
+        tipPercent: tipPercent.optional(),
+        /**
+         * Omitted means `asap`. Only a seat orders for the interval, and the service enforces
+         * it: `interval` for a place the floor service does not call a seat, or for an order
+         * with no place, is refused with INVALID_INPUT rather than quietly sent as `asap`.
+         */
+        serveTiming: z.enum(SERVE_TIMINGS).optional(),
         ...guestContact,
       })
       .superRefine((value, ctx) => {
@@ -394,7 +448,12 @@ export const orderContract = {
       }),
     output: orderDto,
   },
-  /** Staff corrections that are not status changes: a note, a table move, guest details. */
+  /**
+   * Staff corrections that are not status changes: a note, a move to another place, guest
+   * details. A move re-reads the place (label and kind), and an order held for the interval
+   * may only move to another seat - a move to a table or to no place is refused with
+   * INVALID_INPUT rather than quietly sent as `asap`.
+   */
   update: {
     input: z.object({
       id: z.string(),
@@ -451,9 +510,13 @@ export const kitchenTicketDto = z.object({
   ticketNumber: z.number().int(),
   orderNumber: z.string(),
   placeLabel: z.string().nullable(),
+  /** The order's, read through it: null shows the label alone. See orderDto.placeKind. */
+  placeKind: z.enum(PLACE_KINDS).nullable(),
   status: z.enum(KITCHEN_STATUSES),
   priority: z.enum(["normal", "high"]),
   estimatedMinutes: z.number().int().nullable(),
+  /** Copied from the order, so the pass can hold an interval order without a second read. */
+  serveTiming: z.enum(SERVE_TIMINGS),
   /** Age in seconds at read time, so a display does not have to trust the device clock. */
   ageSeconds: z.number().int(),
   isDelayed: z.boolean(),
@@ -555,12 +618,26 @@ export const paymentContract = {
         method: z.enum(PAYMENT_METHODS).optional(),
         amountPaise: nonNegativePaise,
       }),
+      /**
+       * Held before the provider is asked, so two refunds at once cannot both spend the same
+       * money - the second is refused with CONFLICT. A provider that does not answer leaves
+       * the amount held (SERVICE_UNAVAILABLE) until it is reconciled. The order is marked
+       * `refunded` only once every payment that paid it is refunded in full; anything less is
+       * `partially_refunded`.
+       */
       z.object({
         action: z.literal("refund"),
         id: z.string(),
         amountPaise: nonNegativePaise.min(1),
         reason: z.string().min(3).max(300),
       }),
+      /**
+       * Cash taken at the counter. Refused with CONFLICT when the amount is below what is
+       * still due (the total less earlier captured payments - the message says how much),
+       * or when nothing is due at all. At or above what is due is accepted, and the payment
+       * records what was due: the rest is change, which the caller reads as what it sent
+       * less the returned payment's `amountPaise`.
+       */
       z.object({
         action: z.literal("record_cash"),
         orderId: z.string(),

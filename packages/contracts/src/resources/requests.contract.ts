@@ -9,11 +9,13 @@
  *        so a field type the renderer cannot draw cannot be stored, while `formData` on the
  *        way back is deliberately loose on the wire and validated in the service against the
  *        schema as it is right now, not as it was when the browser rendered it.
- * WHERE  packages/contracts/src/contracts.ts, services/requests
+ * WHERE  packages/contracts/src/contracts.ts, services/requests,
+ *        packages/contracts/src/resources/floor.contract.ts (PLACE_KINDS)
  */
 import { z } from "zod";
 
 import { wireDate } from "../wire";
+import { PLACE_KINDS } from "./floor.contract";
 
 export const REQUEST_DESTINATIONS = ["waiter", "kitchen", "manager", "counter"] as const;
 export const REQUEST_STATUSES = [
@@ -212,6 +214,13 @@ export const serviceRequestDto = z.object({
   branchId: z.string(),
   placeId: z.string().nullable(),
   placeLabel: z.string().nullable(),
+  /**
+   * Whether `placeLabel` names a table or a seat, so a console can say "Seat J12" instead of
+   * calling a cinema seat a table. Copied from the guest's QR session when the request is
+   * made. Null when there is no place, and on requests made before the kind was kept - a
+   * reader shows the bare label then, rather than guessing a noun.
+   */
+  placeKind: z.enum(PLACE_KINDS).nullable(),
   requestTypeId: z.string(),
   requestTypeKey: z.string(),
   requestTypeName: z.string(),

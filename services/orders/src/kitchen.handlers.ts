@@ -6,7 +6,9 @@
  *        Each child names the combo it belongs to so the pass sends them out together.
  * HOW    Every state change goes through assertTransition. Age and lateness are computed
  *        server-side, because a display on a tablet with a wrong clock would otherwise
- *        decide for itself what "delayed" means.
+ *        decide for itself what "delayed" means. Whether a ticket is held for the interval,
+ *        and whether its place is a table or a seat, comes from its order, which every read
+ *        here already fetches.
  * WHERE  services/orders/src/order.mapper.ts, services/orders/src/constants.ts
  */
 import "server-only";
@@ -68,9 +70,18 @@ function toTicketDto(args: {
     ticketNumber: args.ticket.ticketNumber,
     orderNumber: args.order?.orderNumber ?? "",
     placeLabel: args.order?.placeLabel ?? null,
+    /** Read through the order like the label beside it, so a moved order's ticket moves too. */
+    placeKind: args.order?.placeKind ?? null,
     status: asKitchenStatus(args.ticket.status),
     priority: asPriority(args.ticket.priority),
     estimatedMinutes: args.ticket.estimatedMinutes,
+    /**
+     * Read through the order rather than copied onto the ticket, so a ticket can never say
+     * `asap` about an order that is being held. A ticket whose order has gone (it cascades,
+     * so only mid-delete) is treated as ordinary: holding food for an order nobody can see is
+     * the worse mistake.
+     */
+    serveTiming: args.order?.serveTiming ?? "asap",
     ageSeconds,
     isDelayed: args.ticket.readyAt === null && ageSeconds > DELAY_THRESHOLD_SECONDS,
     lines: args.lines,
@@ -128,23 +139,20 @@ export const kitchenHandlers = [
     });
 
     const orderIds = [...new Set(page.items.map((row) => row.orderId))];
-    const { lines, modifiers } = await orderService.linesFor({
-      organizationId: ctx.orgId,
-      orderIds,
-    });
-    const stations = await kitchenService.stationsFor({
-      organizationId: ctx.orgId,
-      branchId: input.branchId,
-    });
-    const orders = await Promise.all(
-      orderIds.map((id) => orderService.byId({ organizationId: ctx.orgId, id })),
-    );
+    // Three independent reads, together - and the orders as one query rather than one per
+    // ticket. The kitchen screen polls this, so it was a page's worth of round trips a tick.
+    const [{ lines, modifiers }, stations, orders] = await Promise.all([
+      orderService.linesFor({ organizationId: ctx.orgId, orderIds }),
+      kitchenService.stationsFor({ organizationId: ctx.orgId, branchId: input.branchId }),
+      orderService.byIds({ organizationId: ctx.orgId, ids: orderIds }),
+    ]);
+    const orderById = new Map(orders.map((row) => [row.id, row]));
     const now = Date.now();
 
     const items = page.items.map((ticket) =>
       toTicketDto({
         ticket,
-        order: orders.find((row) => row?.id === ticket.orderId) ?? undefined,
+        order: orderById.get(ticket.orderId),
         stations,
         lines: toTicketLines(
           lines.filter((line) => line.orderId === ticket.orderId),

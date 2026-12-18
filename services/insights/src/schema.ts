@@ -52,6 +52,8 @@ export const analyticsEvent = pgTable(
     uniqueIndex("ins_event_id_idx").on(table.eventId),
     index("ins_event_org_idx").on(table.organizationId, table.name, table.occurredAt),
     index("ins_event_branch_idx").on(table.branchId, table.occurredAt),
+    /** The event list with no name filter, newest first; the index above needs the name. */
+    index("ins_event_org_occurred_idx").on(table.organizationId, table.occurredAt),
   ],
 );
 
@@ -76,7 +78,14 @@ export const orderFact = pgTable(
     subtotalPaise: money("subtotal_paise").default(0).notNull(),
     discountPaise: money("discount_paise").default(0).notNull(),
     taxPaise: money("tax_paise").default(0).notNull(),
+    /**
+     * What the diner paid, tip included - the order's own total, copied as it is. Reports
+     * take the tip back out (see `revenueOf` in reports.ts): a tip is the staff's money, not
+     * the restaurant's sales, so it is kept beside the total rather than folded into it.
+     */
     totalPaise: money("total_paise").default(0).notNull(),
+    /** The part of total_paise that was a tip. Zero for every order placed before tips. */
+    tipPaise: money("tip_paise").default(0).notNull(),
     refundedPaise: money("refunded_paise").default(0).notNull(),
     /** [{ itemId, name, quantity, revenuePaise, categoryId }] - enough for the menu report. */
     lines: jsonb("lines").default([]).notNull(),
@@ -88,6 +97,11 @@ export const orderFact = pgTable(
     uniqueIndex("ins_fact_order_idx").on(table.orderId),
     index("ins_fact_org_idx").on(table.organizationId, table.placedAt),
     index("ins_fact_branch_idx").on(table.branchId, table.placedAt),
+    /**
+     * The platform console's date range across every tenant. Both indexes above lead with a
+     * tenant column, so the cross-tenant totals scanned the whole fact table.
+     */
+    index("ins_fact_placed_idx").on(table.placedAt),
   ],
 );
 

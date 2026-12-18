@@ -6,7 +6,9 @@
  *        pay rather than after. A basket that remembered a price would be a basket that could
  *        disagree with the kitchen.
  * HOW    zustand with `persist`, because somebody switching to their messages and back should
- *        not lose their order. One store, so two screens reading it cannot disagree.
+ *        not lose their order. One store, so two screens reading it cannot disagree. Adding
+ *        the same choice twice raises its quantity rather than writing a second identical
+ *        line, so "two more naans" reads as one row of three.
  * NOTE   `hasHydrated` exists because on the first render the basket is empty by definition.
  *        Rendering "nothing in your order yet" for one frame before it fills in is the kind
  *        of flicker people read as a bug, so screens wait for it.
@@ -26,12 +28,41 @@ type CartState = {
   pendingCartId: string | null;
   hasHydrated: boolean;
   add: (line: CartLine) => void;
+  /** Puts a line back where it was, for an undo. */
+  insertAt: (index: number, line: CartLine) => void;
   removeAt: (index: number) => void;
   setQuantityAt: (index: number, quantity: number) => void;
   setPendingCartId: (id: string | null) => void;
   setHydrated: () => void;
   clear: () => void;
 };
+
+/** The contract's own ceilings: 50 of a dish, 20 of a combo. */
+const ceiling = (line: CartLine): number => (line.kind === "item" ? 50 : 20);
+
+const withQuantity = (line: CartLine, quantity: number): CartLine => ({
+  ...line,
+  quantity: Math.min(ceiling(line), Math.max(1, quantity)),
+});
+
+/** Two lines are the same choice when everything but the quantity matches. */
+function choiceKey(line: CartLine): string {
+  if (line.kind === "item") {
+    const modifiers = (line.modifiers ?? [])
+      .map((modifier) => `${modifier.modifierId}:${[...modifier.optionIds].sort().join(",")}`)
+      .sort()
+      .join(";");
+    return `item|${line.itemId}|${line.variantId ?? ""}|${modifiers}|${line.notes ?? ""}`;
+  }
+  const selections = line.selections
+    .map(
+      (pick) =>
+        `${pick.groupId}:${pick.itemId}:${pick.variantId ?? ""}:${String(pick.quantity ?? 1)}`,
+    )
+    .sort()
+    .join(";");
+  return `combo|${line.comboId}|${selections}|${line.notes ?? ""}`;
+}
 
 export const useCartStore = create<CartState>()(
   persist(
@@ -41,7 +72,22 @@ export const useCartStore = create<CartState>()(
       hasHydrated: false,
 
       add: (line) => {
-        set((state) => ({ lines: [...state.lines, line] }));
+        set((state) => {
+          const key = choiceKey(line);
+          const same = state.lines.findIndex((held) => choiceKey(held) === key);
+          if (same === -1) return { lines: [...state.lines, line] };
+          return {
+            lines: state.lines.map((held, position) =>
+              position === same ? withQuantity(held, held.quantity + line.quantity) : held,
+            ),
+          };
+        });
+      },
+
+      insertAt: (index, line) => {
+        set((state) => ({
+          lines: [...state.lines.slice(0, index), line, ...state.lines.slice(index)],
+        }));
       },
 
       removeAt: (index) => {
@@ -51,7 +97,7 @@ export const useCartStore = create<CartState>()(
       setQuantityAt: (index, quantity) => {
         set((state) => ({
           lines: state.lines.map((line, position) =>
-            position === index ? { ...line, quantity: Math.max(1, quantity) } : line,
+            position === index ? withQuantity(line, quantity) : line,
           ),
         }));
       },
@@ -79,7 +125,3 @@ export const useCartStore = create<CartState>()(
     },
   ),
 );
-
-/** How many things are in it, for the badge on the bottom bar. */
-export const cartCount = (lines: readonly CartLine[]): number =>
-  lines.reduce((total, line) => total + line.quantity, 0);

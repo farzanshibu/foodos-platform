@@ -17,6 +17,7 @@ import "server-only";
 import {
   checkFreshness,
   contractFor,
+  type ErrorCode,
   type EventPayload,
   envelope as envelopeSchema,
   eventPayload as eventPayloadSchema,
@@ -44,7 +45,7 @@ import {
   stationsFor,
   unitsOf,
 } from "@foodos/registry";
-import { publishEvent, publishNotice } from "@foodos/transport";
+import { publishEvent, publishNotice, TerminalError } from "@foodos/transport";
 
 import { refusedRole } from "./escalation";
 
@@ -133,6 +134,14 @@ export type ServiceRuntime = {
   handle(rawEnvelope: unknown, subject: string): Promise<ReplyEnvelope<unknown>>;
   /** Pre-signed refusal for bytes the transport could not turn into a reply at all. */
   readonly unreadable: ReplyEnvelope<never>;
+  /**
+   * The refusal for a request the transport turned away because this service is at
+   * capacity: SERVICE_UNAVAILABLE, bound to that request so the caller can tell "busy, try
+   * again" from a forged or misaddressed reply. Signed only after the envelope's own
+   * signature verifies, so it is never a way to get this service to sign for a request
+   * nobody authorised.
+   */
+  overloaded(rawEnvelope: unknown): ReplyEnvelope<never>;
 };
 
 type Binding = { readonly route: ServiceRoute; readonly entry: HandlerEntry };
@@ -267,6 +276,14 @@ export function defineService(
 
   const routes: readonly ServiceRoute[] = bindings.map((binding) => binding.route);
 
+  /** Step 2's lookup, keyed once at boot rather than searched on every request. */
+  const bindingByOperation: ReadonlyMap<string, Binding> = new Map(
+    bindings.map((binding) => [
+      operationKey(binding.route.resource, binding.route.operation),
+      binding,
+    ]),
+  );
+
   function reject(
     route: ReplyRoute,
     code: string,
@@ -371,10 +388,7 @@ export function defineService(
     }
 
     // 2. Route. meta.resource and meta.operation are already narrowed by the schema.
-    const binding = bindings.find(
-      (candidate) =>
-        candidate.route.resource === meta.resource && candidate.route.operation === meta.operation,
-    );
+    const binding = bindingByOperation.get(operationKey(meta.resource, meta.operation));
     if (binding === undefined) {
       return reject(meta, "NOT_FOUND", `No handler for ${meta.resource}.${meta.operation}.`);
     }
@@ -460,8 +474,81 @@ export function defineService(
     }
   }
 
-  return { service, routes, handle, unreadable };
+  function overloaded(rawEnvelope: unknown): ReplyEnvelope<never> {
+    const parsed = envelopeSchema.safeParse(rawEnvelope);
+    if (!parsed.success) return unreadable;
+    const { meta, payload, signature } = parsed.data;
+    if (!verifyRequest(meta, payload, signature, options.secret)) {
+      return reject(meta, "UNTRUSTED_ENVELOPE", "Envelope signature is not valid.");
+    }
+    return reject(
+      meta,
+      "SERVICE_UNAVAILABLE",
+      `The ${service} service is at capacity. Try again shortly.`,
+    );
+  }
+
+  return { service, routes, handle, unreadable, overloaded };
 }
+
+/** One key per (resource, operation) pair, for the lookups below. */
+function operationKey(resource: string, operation: string): string {
+  return `${resource}.${operation}`;
+}
+
+/**
+ * The codes a redelivery could change. Everything else a command can be refused with - a bad
+ * signature, a missing permission, a body the contract rejects, a conflict, a row that is not
+ * there - is a property of the message itself, and redelivering it eight times over two
+ * minutes would only refuse it eight times.
+ */
+const RETRYABLE_REFUSALS: ReadonlySet<string> = new Set<ErrorCode>([
+  "INTERNAL",
+  "SERVICE_UNAVAILABLE",
+  "DEADLINE_EXCEEDED",
+]);
+
+/**
+ * What a command consumer does with the reply `handle` produced: nothing on success, retry a
+ * transient refusal, and terminate one a retry cannot change. A command has no caller waiting
+ * for the reply, so the reply's only job here is to decide the message's fate.
+ */
+export function settleCommand(reply: ReplyEnvelope<unknown>): void {
+  if (reply.ok) return;
+  const reason = `${reply.error.code}: ${reply.error.message}`;
+  if (RETRYABLE_REFUSALS.has(reply.error.code)) throw new Error(reason);
+  throw new TerminalError(reason);
+}
+
+/** Reads one string field off a value nothing has parsed, without asserting its shape. */
+function stringField(value: unknown, field: string): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const read: unknown = new Map(Object.entries(value)).get(field);
+  return typeof read === "string" ? read : null;
+}
+
+/**
+ * The row an event is about, as a consumer ordering key: events about the same row are
+ * applied one after another, in the order they happened, while events about different rows
+ * run side by side. Read off the raw, unverified bytes - so it decides only WHEN a message
+ * runs, never whether it is trusted; `defineConsumer` still verifies every one before its
+ * handler sees anything. An event naming no row has no ordering constraint.
+ */
+export function eventRowKey(raw: unknown): string | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const fields = new Map(Object.entries(raw));
+  const meta = fields.get("meta");
+  const entityId = stringField(fields.get("payload"), "entityId");
+  const orgId = stringField(meta, "orgId");
+  const resource = stringField(meta, "resource");
+  if (entityId === null || orgId === null || resource === null) return null;
+  return `${orgId}:${resource}:${entityId}`;
+}
+
+/** The registry's route for each operation, keyed once rather than searched per event. */
+const ROUTE_BY_OPERATION: ReadonlyMap<string, (typeof ROUTES)[number]> = new Map(
+  ROUTES.map((route) => [operationKey(route.resource, route.operation), route]),
+);
 
 /**
  * The consumer half of the block. An evt.* consumer that only checks the shape of an
@@ -497,9 +584,7 @@ export function defineConsumer(
       return;
     }
 
-    const route = ROUTES.find(
-      (candidate) => candidate.resource === meta.resource && candidate.operation === meta.operation,
-    );
+    const route = ROUTE_BY_OPERATION.get(operationKey(meta.resource, meta.operation));
     if (route === undefined || route.event !== subject) {
       console.error(
         `[consumer] dropped ${meta.resource}.${meta.operation} delivered on ${subject}`,

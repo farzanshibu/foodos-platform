@@ -9,10 +9,11 @@
  */
 import "server-only";
 
-import { defineService } from "@foodos/core";
+import { defineService, settleCommand } from "@foodos/core";
+import { closeDatabases } from "@foodos/db";
 import { env } from "@foodos/env";
 import { queueGroup } from "@foodos/registry";
-import { closeConnection, consume, serveRpc } from "@foodos/transport";
+import { consume, installShutdown, onShutdown, serveRpc } from "@foodos/transport";
 
 import { projectHandlers } from "./project.handlers";
 
@@ -28,16 +29,16 @@ async function main() {
         queue: queueGroup("projects"),
         handler: (raw, subject) => runtime.handle(raw, subject),
         unreadable: runtime.unreadable,
+        overloaded: (raw) => runtime.overloaded(raw),
       });
     } else {
-      void consume({
+      await consume({
         stream: "CMD",
         durable: `projects-${route.resource}-${route.operation}`,
         filterSubject: route.subject,
-        handler: async (raw, subject) => {
-          const reply = await runtime.handle(raw, subject);
-          if (!reply.ok) throw new Error(reply.error.message);
-        },
+        // Commands keep the stream's order (concurrency 1): their handlers dedupe by
+        // check-then-skip, which a twin running beside them would race.
+        handler: async (raw, subject) => settleCommand(await runtime.handle(raw, subject)),
       });
     }
     console.info(`[projects] serving ${route.subject} (${route.transport})`);
@@ -49,5 +50,9 @@ main().catch((error) => {
   process.exit(1);
 });
 
-process.on("SIGINT", () => void closeConnection().then(() => process.exit(0)));
-process.on("SIGTERM", () => void closeConnection().then(() => process.exit(0)));
+/**
+ * SIGTERM drains every subscription and consumer, waits for their in-flight work, then
+ * closes the database pool and the bus. See packages/transport/src/lifecycle.ts.
+ */
+onShutdown(closeDatabases);
+installShutdown();

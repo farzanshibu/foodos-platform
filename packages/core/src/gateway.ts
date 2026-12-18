@@ -35,7 +35,6 @@ import {
   type Grant,
   type OperationOf,
   type OrgRole,
-  permissionsFor,
   RESOURCES,
   type ResourceKey,
   refusalMessage,
@@ -49,6 +48,7 @@ import {
 import { publishCommand, rpcRequest } from "@foodos/transport";
 
 import { refusedRole } from "./escalation";
+import { grantPermissions } from "./grant";
 
 export type GatewayIdentity = {
   readonly userId: string;
@@ -178,7 +178,7 @@ export async function dispatch<K extends ResourceKey, O extends OperationOf<K>>(
   // 4. Permission gate, derived from the registry rather than written by hand. The list is
   //    computed from the whole grant, so what gets signed into the envelope below is what
   //    this caller actually holds - not what their rank could hold on some other shift.
-  const permissions = permissionsFor(grant);
+  const permissions = grantPermissions(grant);
   if (!can(permissions, resource, operation)) {
     fail({
       code: "PERMISSION_DENIED",

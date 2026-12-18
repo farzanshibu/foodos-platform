@@ -1,18 +1,16 @@
 /**
  * SOT: payment-support, order-status-narrowing
- * WHAT   The two helpers the payment handlers need from the order state machine.
- * WHY    Re-exported through one file so payment.handlers.ts imports the transition rules
- *        rather than re-deciding them, and so narrowing a stored status happens in exactly
- *        one place across this service.
- * WHERE  services/orders/src/constants.ts
+ * WHAT   Narrowing a stored order status before a payment decides anything from it.
+ * WHY    Narrowing happens in exactly one place across this service, and the payment path's
+ *        version refuses rather than falls back. What a payment then does to the order is
+ *        payment-rules.ts, which asks the state machine in constants.ts.
+ * WHERE  services/orders/src/constants.ts, services/orders/src/payment-rules.ts
  */
 import "server-only";
 
 import { ServiceError } from "@foodos/contracts";
 
 import { isOrderStatus, type OrderStatus } from "./constants";
-
-export { assertTransition } from "./constants";
 
 /**
  * Narrows a stored status, and refuses rather than falling back. A payment is about to move

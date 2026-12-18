@@ -24,12 +24,19 @@
 
 import { type Denial as DenialPayload, denial } from "@foodos/contracts/errors";
 import { BILLING_HREF, type ResourceKey } from "@foodos/registry";
+import {
+  Alert02Icon,
+  AlertCircleIcon,
+  Clock01Icon,
+  SparklesIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect } from "react";
 
 import { cn } from "../lib/utils";
 import { useResourceDecision } from "./feature-gate";
-import { Alert } from "./ui/alert";
-import { buttonVariants } from "./ui/button";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
+import { Button } from "./ui/button";
 import { useUpgradeModal } from "./upgrade-modal";
 import { UpgradePrompt } from "./upgrade-prompt";
 
@@ -84,8 +91,9 @@ export function Denial({
 
   if (failure === null) {
     return (
-      <Alert tone="danger" className={className}>
-        {error.message}
+      <Alert variant="destructive" className={className}>
+        <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+        <AlertTitle>{error.message}</AlertTitle>
       </Alert>
     );
   }
@@ -102,23 +110,27 @@ export function Denial({
     return BILLING_HREF === undefined ? (
       <p className={cn("text-muted-foreground text-sm", className)}>{failure.message}</p>
     ) : (
-      <Alert tone="info" className={className}>
-        <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="min-w-0 flex-1">{failure.message}</span>
-          <a className={buttonVariants({ variant: "outline", size: "sm" })} href={BILLING_HREF}>
+      <Alert variant="info" className={className}>
+        <HugeiconsIcon icon={SparklesIcon} strokeWidth={2} />
+        <AlertTitle>{failure.message}</AlertTitle>
+        <AlertAction>
+          <Button variant="outline" size="sm" render={<a href={BILLING_HREF} />}>
             View plans
-          </a>
-        </span>
+          </Button>
+        </AlertAction>
       </Alert>
     );
   }
 
   if (failure.code === "RATE_LIMITED") {
     return (
-      <Alert tone="warning" className={className}>
-        {failure.retryAfterSeconds === undefined
-          ? "Too many requests. Try again shortly."
-          : `Too many requests. Try again in ${String(failure.retryAfterSeconds)}s.`}
+      <Alert variant="warning" className={className}>
+        <HugeiconsIcon icon={Clock01Icon} strokeWidth={2} />
+        <AlertTitle>
+          {failure.retryAfterSeconds === undefined
+            ? "Too many requests. Try again shortly."
+            : `Too many requests. Try again in ${String(failure.retryAfterSeconds)}s.`}
+        </AlertTitle>
       </Alert>
     );
   }
@@ -126,21 +138,26 @@ export function Denial({
   if (failure.code === "DOWNGRADE_BLOCKED") {
     // Disclosed, not just blocked: the named resources are what must come down first.
     return (
-      <Alert tone="warning" className={className} title={failure.message}>
+      <Alert variant="warning" className={className}>
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+        <AlertTitle>{failure.message}</AlertTitle>
         {failure.blockers === undefined ? null : (
-          <ul className="list-inside list-disc">
-            {failure.blockers.map((row) => (
-              <li key={row}>{row}</li>
-            ))}
-          </ul>
+          <AlertDescription>
+            <ul className="list-inside list-disc">
+              {failure.blockers.map((row) => (
+                <li key={row}>{row}</li>
+              ))}
+            </ul>
+          </AlertDescription>
         )}
       </Alert>
     );
   }
 
   return (
-    <Alert tone="danger" className={className}>
-      {failure.message}
+    <Alert variant="destructive" className={className}>
+      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+      <AlertTitle>{failure.message}</AlertTitle>
     </Alert>
   );
 }

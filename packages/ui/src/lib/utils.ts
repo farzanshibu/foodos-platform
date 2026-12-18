@@ -1,11 +1,8 @@
 /**
  * SOT: cn, class-merge, shadcn-utils
- * The shadcn class merger. Every component takes className and merges it here, so a caller
- * can override without fighting specificity.
+ * WHAT   The class merger every component runs its className through.
+ * WHY    `cn` is the compiled drop-in for clsx + tailwind-merge that shadcn now ships: same
+ *        conflict resolution, no runtime class-group table to build on first call, a fraction
+ *        of the bytes. A caller still overrides without fighting specificity.
  */
-import { type ClassValue, clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
-
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
+export { cn } from "cn";

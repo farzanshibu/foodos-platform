@@ -13,20 +13,71 @@
  * WHERE  apps/web/src/trpc/react.tsx, apps/web/src/features/billing/plan-table.tsx
  */
 
-import type { Metadata } from "next";
+import { Toaster } from "@foodos/ui/toast";
+import type { Metadata, Viewport } from "next";
+import {
+  Inter,
+  Noto_Sans_Devanagari,
+  Noto_Sans_Malayalam,
+  Noto_Sans_Tamil,
+} from "next/font/google";
 import { themeBootScript } from "@/features/table/theme";
 
 import { TRPCReactProvider } from "@/trpc/react";
 import "./globals.css";
+
+/**
+ * Self-hosted by next/font: no request to Google at runtime, `size-adjust` on the fallback so
+ * swapping in Inter does not shift the layout, and only the Latin subset ships.
+ */
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+
+/**
+ * The diner app speaks Hindi, Malayalam and Tamil, and Inter has none of those scripts, so
+ * each phone used to draw them in whatever system font it had - three looks, and on some
+ * Android builds glyphs with clipped ascenders inside a 44px button. These sit after Inter in
+ * `--font-sans`, so Latin text never touches them, and `preload: false` plus each face's
+ * unicode-range means a browser downloads one only on a screen that actually shows that
+ * script. A dashboard in English costs nothing but a few lines of @font-face.
+ */
+const devanagari = Noto_Sans_Devanagari({
+  subsets: ["devanagari"],
+  variable: "--font-devanagari",
+  display: "swap",
+  preload: false,
+});
+const malayalam = Noto_Sans_Malayalam({
+  subsets: ["malayalam"],
+  variable: "--font-malayalam",
+  display: "swap",
+  preload: false,
+});
+const tamil = Noto_Sans_Tamil({
+  subsets: ["tamil"],
+  variable: "--font-tamil",
+  display: "swap",
+  preload: false,
+});
+const fontVariables = [inter, devanagari, malayalam, tamil].map((font) => font.variable).join(" ");
 
 export const metadata: Metadata = {
   title: "FoodOS",
   description: "A SaaS platform where the architecture enforces itself.",
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#09090b" },
+  ],
+};
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning className={fontVariables}>
       <head>
         {/* Before paint, so a returning visitor never sees a flash of the wrong theme. */}
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: a fixed literal from our own module, not user input */}
@@ -37,7 +88,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             the bus, not through a provider in the browser. `AutumnProvider` existed to feed
             the vendor's own <PricingTable/>, which called endpoints mounted outside the
             block. Checkout now goes through billing.manage like every other mutation. */}
-        <TRPCReactProvider>{children}</TRPCReactProvider>
+        <TRPCReactProvider>
+          <Toaster>{children}</Toaster>
+        </TRPCReactProvider>
       </body>
     </html>
   );

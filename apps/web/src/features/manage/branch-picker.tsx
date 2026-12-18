@@ -4,10 +4,13 @@
  * WHY    Every operational screen is per branch - a pass, a floor, a queue of requests all
  *        belong to one building. A single-branch restaurant never sees this at all, because
  *        asking somebody to choose between one thing is a control that only wastes a tap.
+ * WHERE  apps/web/src/features/manage/inline-create.tsx (OptionSelect)
  */
 "use client";
 
 import type { OutputOf } from "@foodos/contracts";
+
+import { OptionSelect } from "@/features/manage/inline-create";
 
 type Branch = OutputOf<"branch", "read">["items"][number];
 
@@ -22,18 +25,14 @@ export function BranchPicker({
 }) {
   if (branches.length <= 1) return null;
   return (
-    <select
+    <OptionSelect
+      label="Branch"
+      className="w-auto min-w-44"
       value={value}
-      onChange={(event) => {
-        onChange(event.target.value);
+      onValueChange={(next) => {
+        if (next !== "") onChange(next);
       }}
-      className="rounded-md border border-border bg-background px-3 py-2 text-sm"
-    >
-      {branches.map((branch) => (
-        <option key={branch.id} value={branch.id}>
-          {branch.name}
-        </option>
-      ))}
-    </select>
+      options={branches.map((branch) => ({ value: branch.id, label: branch.name }))}
+    />
   );
 }

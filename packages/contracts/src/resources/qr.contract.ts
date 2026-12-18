@@ -1,5 +1,6 @@
 /**
- * SOT: qr-contract, qr-code-contract, qr-session-contract, card-design-contract
+ * SOT: qr-contract, qr-code-contract, qr-session-contract, card-design-contract,
+ *      qr-print-sheet, qr-sheet-layout
  * WHAT   Input and output schemas for QR codes, the sessions a scan opens, and the printable
  *        cards those codes end up on.
  * WHY    The QR is the product's front door, and the rule that makes it safe is that the
@@ -9,7 +10,11 @@
  * HOW    `qrSession.create` takes a token and returns the resolved context - but never an
  *        organisation id, which the service adds server-side when it mints the guest ticket.
  *        See packages/contracts/src/ticket.ts for the ticket that context becomes.
- * WHERE  packages/contracts/src/contracts.ts, services/qr, apps/web/src/app/q
+ * HOW    A sheet of many codes is laid out by `qrSheetLayout`, a pure function the service
+ *        draws with and the browser splits a screen's codes with, so the two always agree on
+ *        how many fit.
+ * WHERE  packages/contracts/src/contracts.ts, services/qr, apps/web/src/app/q,
+ *        apps/web/src/features/manage/qr-manager.tsx
  */
 import { z } from "zod";
 
@@ -42,6 +47,48 @@ const cursorPage = {
   cursor: z.string().nullish(),
   limit: z.number().int().min(1).max(100).default(20),
 };
+
+/* ── Print sheets ────────────────────────────────────────────────────────── */
+
+/** A4 portrait, with a margin every office printer can reach. */
+export const QR_SHEET = { widthMm: 210, heightMm: 297, marginMm: 10, labelBandMm: 10 } as const;
+export const QR_SHEET_MIN_MM = 20;
+export const QR_SHEET_MAX_MM = 60;
+/** The most codes any one sheet can carry - the 20 mm layout - and so the most one call takes. */
+export const QR_SHEET_MAX_CODES = 48;
+
+export type QrSheetLayout = {
+  readonly columns: number;
+  readonly rows: number;
+  readonly perSheet: number;
+  readonly cellWidthMm: number;
+  readonly cellHeightMm: number;
+};
+
+/**
+ * How codes of one size tile an A4 sheet. The service lays a sheet out with exactly this and
+ * the browser splits a screen's codes into sheets with exactly this, so the number of codes
+ * a call may carry and the number that fit can never disagree.
+ *
+ * The cell is sized for the widest quiet zone any code this product prints could need - four
+ * modules of the smallest symbol (21 modules), or the ten percent and four millimetre floors -
+ * so every real code fits its cell whatever its version, and the grid is a pure function of
+ * the size alone.
+ */
+export function qrSheetLayout(sizeMm: number): QrSheetLayout {
+  const quietMm = Math.max(4, sizeMm * 0.1, (sizeMm / 21) * 4);
+  const cellWidthMm = Math.ceil(sizeMm + quietMm * 2);
+  const cellHeightMm = cellWidthMm + QR_SHEET.labelBandMm;
+  const columns = Math.max(1, Math.floor((QR_SHEET.widthMm - QR_SHEET.marginMm * 2) / cellWidthMm));
+  const rows = Math.max(1, Math.floor((QR_SHEET.heightMm - QR_SHEET.marginMm * 2) / cellHeightMm));
+  return {
+    columns,
+    rows,
+    perSheet: Math.min(QR_SHEET_MAX_CODES, columns * rows),
+    cellWidthMm,
+    cellHeightMm,
+  };
+}
 
 const pageOf = <T extends z.ZodTypeAny>(item: T) =>
   z.object({ items: z.array(item), nextCursor: z.string().nullable() });
@@ -139,23 +186,46 @@ export const qrCodeContract = {
    * audited action with its own name rather than a field somebody could change by accident.
    */
   manage: {
-    input: z.discriminatedUnion("action", [
-      z.object({ action: z.literal("rotate"), id: z.string() }),
-      z.object({ action: z.literal("revoke"), id: z.string() }),
-      z.object({ action: z.literal("enable"), id: z.string() }),
-      z.object({ action: z.literal("disable"), id: z.string() }),
-      z.object({
-        action: z.literal("render"),
-        id: z.string(),
-        format: z.enum(RENDER_FORMATS),
-        sizeMm: z.number().int().min(20).max(400).default(40),
+    input: z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("rotate"), id: z.string() }),
+        z.object({ action: z.literal("revoke"), id: z.string() }),
+        z.object({ action: z.literal("enable"), id: z.string() }),
+        z.object({ action: z.literal("disable"), id: z.string() }),
+        z.object({
+          action: z.literal("render"),
+          id: z.string(),
+          format: z.enum(RENDER_FORMATS),
+          sizeMm: z.number().int().min(20).max(400).default(40),
+        }),
+        z.object({
+          action: z.literal("bulk_places"),
+          branchId: z.string(),
+          placeIds: z.array(z.string()).min(1).max(500),
+        }),
+        /**
+         * One printable A4 sheet of codes, each with its label under it - how a screen's two
+         * hundred seat codes get printed without two hundred dialogs. One sheet per call keeps
+         * every call small and lets the browser show progress; `qrSheetLayout` says how many
+         * fit, and a call carrying more than that is refused rather than overflowing the page.
+         */
+        z.object({
+          action: z.literal("render_sheet"),
+          ids: z.array(z.string()).min(1).max(QR_SHEET_MAX_CODES),
+          sizeMm: z.number().int().min(QR_SHEET_MIN_MM).max(QR_SHEET_MAX_MM).default(30),
+        }),
+      ])
+      .superRefine((value, ctx) => {
+        if (value.action !== "render_sheet") return;
+        const fits = qrSheetLayout(value.sizeMm).perSheet;
+        if (value.ids.length > fits) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["ids"],
+            message: `Only ${String(fits)} codes of ${String(value.sizeMm)} mm fit on one sheet.`,
+          });
+        }
       }),
-      z.object({
-        action: z.literal("bulk_places"),
-        branchId: z.string(),
-        placeIds: z.array(z.string()).min(1).max(500),
-      }),
-    ]),
     output: z.object({
       codes: z.array(qrCodeDto),
       /** An inline SVG document, or a signed short-lived URL for a raster format. */

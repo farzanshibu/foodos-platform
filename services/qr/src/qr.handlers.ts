@@ -7,6 +7,9 @@
  * HOW    Creating a code is done by staff, whose request carries a real organisation, so that
  *        is when the display context is fetched from the catalogue and written down. Opening
  *        a session happens before any organisation is known, so it only ever reads.
+ * HOW    A place's code is labelled with its own noun ("Seat H14", "Table 4"), and many codes
+ *        print together as one A4 sheet per call (`render_sheet`, laid out by the contract's
+ *        `qrSheetLayout`).
  * WHERE  services/qr/src/qr.service.ts, apps/web/src/app/q
  */
 import "server-only";
@@ -16,8 +19,8 @@ import { handlerFor, type ServiceContext, serviceCall } from "@foodos/core";
 import { env } from "@foodos/env";
 
 import { qrService, sessionService } from "./qr.service";
-import type { QrCodeRow, QrSessionRow } from "./schema";
-import { generateToken, renderQrSvg } from "./token";
+import type { QrCodeRow, QrSessionRow, qrCode } from "./schema";
+import { generateToken, renderQrSheetSvg, renderQrSvg } from "./token";
 
 type ManageInput = InputOf<"qrCode", "manage">;
 
@@ -282,30 +285,72 @@ export const qrCodeHandlers = [
   handlerFor("qrCode", "manage", ({ ctx, input }) => codeAction(ctx, input)),
 ];
 
-async function codeAction(ctx: ServiceContext, input: ManageInput) {
-  if (input.action === "bulk_places") {
-    const codes: QrCodeRow[] = [];
-    for (const placeId of input.placeIds) {
-      const context = await displayContext(ctx, {
-        restaurantId: "",
-        branchId: input.branchId,
-        placeId,
-      });
-      const created = await qrService.create({
-        id: crypto.randomUUID(),
-        organizationId: ctx.orgId,
-        restaurantId: "",
-        branchId: input.branchId,
-        placeId,
-        type: "table",
-        token: generateToken(),
-        label: context.placeLabel === null ? null : `Table ${context.placeLabel}`,
-        ...context,
-      });
-      if (created !== null) codes.push(created);
-    }
-    return { codes: codes.map(toCodeDto), render: null };
+type BulkPlacesInput = Extract<ManageInput, { action: "bulk_places" }>;
+type RenderSheetInput = Extract<ManageInput, { action: "render_sheet" }>;
+
+/**
+ * One table or seat code per place, each labelled with the place's own noun and label.
+ *
+ * Every remote read happens first and the codes are written after, in one statement. The
+ * reads are rpcs, and no transaction is held open across the bus; the write used to be one
+ * insert per place interleaved with them, so a failure part way left the earlier places with
+ * a code and the rest without, and a re-run gave the earlier ones a second.
+ */
+async function makePlaceCodes(ctx: ServiceContext, input: BulkPlacesInput) {
+  const values: Array<typeof qrCode.$inferInsert> = [];
+  for (const placeId of input.placeIds) {
+    const context = await displayContext(ctx, {
+      restaurantId: "",
+      branchId: input.branchId,
+      placeId,
+    });
+    values.push({
+      id: crypto.randomUUID(),
+      organizationId: ctx.orgId,
+      restaurantId: "",
+      branchId: input.branchId,
+      placeId,
+      type: "table",
+      token: generateToken(),
+      /** A cinema seat's code says "Seat H14": the label is printed under the code. */
+      label:
+        context.placeLabel === null
+          ? null
+          : `${context.placeKind === "seat" ? "Seat" : "Table"} ${context.placeLabel}`,
+      ...context,
+    });
   }
+  const codes = await qrService.createMany(values);
+  return { codes: codes.map(toCodeDto), render: null };
+}
+
+/**
+ * One A4 sheet of codes, in the order asked for, so a sheet reads H1, H2, H3 the way the
+ * browser sorted them. An id from another organisation is simply not found - the query is
+ * scoped - and a revoked code is left off: printing a card that opens an error page is the one
+ * outcome this exists to prevent.
+ */
+async function renderSheet(ctx: ServiceContext, input: RenderSheetInput) {
+  const rows = await qrService.byIds({ organizationId: ctx.orgId, ids: input.ids });
+  const printable = input.ids.flatMap((id) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    return row === undefined || row.status === "revoked" ? [] : [row];
+  });
+  if (printable.length === 0) {
+    throw new ServiceError("NOT_FOUND", "None of those codes can print.");
+  }
+  return {
+    codes: printable.map(toCodeDto),
+    render: renderQrSheetSvg({
+      sizeMm: input.sizeMm,
+      codes: printable.map((row) => ({ url: `${env.appUrl()}/q/${row.token}`, label: row.label })),
+    }),
+  };
+}
+
+async function codeAction(ctx: ServiceContext, input: ManageInput) {
+  if (input.action === "bulk_places") return makePlaceCodes(ctx, input);
+  if (input.action === "render_sheet") return renderSheet(ctx, input);
 
   const existing = await qrService.byId({ organizationId: ctx.orgId, id: input.id });
   if (existing === null) throw new ServiceError("NOT_FOUND", "Code not found.");
@@ -367,7 +412,8 @@ export const qrSessionHandlers = [
       throw new ServiceError("NOT_FOUND", "This code has expired. Please ask our staff.");
     }
 
-    const session = await sessionService.create({
+    /** The session, the scan and the code's counters land together - see `sessionService.open`. */
+    const session = await sessionService.open({
       id: crypto.randomUUID(),
       organizationId: code.organizationId,
       qrCodeId: code.id,
@@ -377,13 +423,6 @@ export const qrSessionHandlers = [
       anonymousId: input.anonymousId ?? null,
     });
     if (session === null) throw new ServiceError("INTERNAL", "The session could not be opened.");
-
-    await qrService.recordScan({
-      organizationId: code.organizationId,
-      qrCodeId: code.id,
-      anonymousId: input.anonymousId ?? null,
-      sessionId: session.id,
-    });
 
     return toSessionDto(session, code);
   }),

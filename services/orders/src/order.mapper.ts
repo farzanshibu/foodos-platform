@@ -6,7 +6,8 @@
  *        places is how three screens end up disagreeing about a total.
  * HOW    Parent lines carry money; a combo's children are attached to their parent and
  *        always read back as zero, so a caller summing the lines it is given cannot
- *        double-count. Nothing here recomputes a price - it reads what was stored.
+ *        double-count. Nothing here recomputes a price - it reads what was stored, the tip
+ *        and the total that already includes it among them.
  * WHERE  services/orders/src/order.handlers.ts, services/orders/src/kitchen.handlers.ts
  */
 import "server-only";
@@ -114,6 +115,8 @@ export function toOrderDto(
     branchId: row.branchId,
     placeId: row.placeId,
     placeLabel: row.placeLabel,
+    /** Null for an order with no place and for every order placed before kinds were kept. */
+    placeKind: row.placeKind,
     customerId: row.customerId,
     guestName: row.guestName,
     guestPhone: row.guestPhone,
@@ -128,10 +131,12 @@ export function toOrderDto(
     taxPaise: row.taxPaise,
     serviceChargePaise: row.serviceChargePaise,
     packagingPaise: row.packagingPaise,
+    tipPaise: row.tipPaise,
     totalPaise: row.totalPaise,
     currency: row.currency,
     couponCode: row.couponCode,
     notes: row.notes,
+    serveTiming: row.serveTiming,
     cancellationReason: row.cancellationReason,
     placedAt: row.placedAt,
     acceptedAt: row.acceptedAt,

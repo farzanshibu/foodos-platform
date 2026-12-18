@@ -12,7 +12,8 @@
 import "server-only";
 
 import { type OutputOf, ServiceError } from "@foodos/contracts";
-import { defineService, handlerFor } from "@foodos/core";
+import { defineService, handlerFor, settleCommand } from "@foodos/core";
+import { closeDatabases } from "@foodos/db";
 import { env } from "@foodos/env";
 import {
   formatStations,
@@ -22,28 +23,26 @@ import {
   queueGroup,
   roleAtLeast,
 } from "@foodos/registry";
-import { closeConnection, consume, serveRpc } from "@foodos/transport";
+import { consume, installShutdown, onShutdown, serveRpc } from "@foodos/transport";
 
 import { identityService } from "./identity.service";
 
 const secret = env.envelopeSecret();
 
 /**
- * An organisation whose last owner leaves or is demoted is a tenant nobody can administer -
- * no invitations, no billing, no way back without a database. Two operations can cause it,
- * so the rule lives in one function rather than in each of them.
+ * An organisation whose last owner leaves, is removed or is demoted is a tenant nobody can
+ * administer. The rule is `keepsAnOwner` (seat-rules.ts), checked by identity.service.ts in the
+ * same transaction as the write, over seats it has locked - so two owners removing each other
+ * at once cannot both succeed. These are the two answers it can give back.
  */
-async function assertNotTheLastOwner(organizationId: string): Promise<void> {
-  const owners = (await identityService.members(organizationId)).filter(
-    (row) => normalizeRole(row.role) === HIGHEST_ROLE,
+const lastOwner = () =>
+  new ServiceError(
+    "CONFLICT",
+    "This organisation would be left without an owner. Promote somebody else first.",
   );
-  if (owners.length <= 1) {
-    throw new ServiceError(
-      "CONFLICT",
-      "This organisation would be left without an owner. Promote somebody else first.",
-    );
-  }
-}
+
+const notInOrganisation = () =>
+  new ServiceError("NOT_FOUND", "That person is not in this organisation.");
 
 const runtime = defineService(
   "identity",
@@ -83,15 +82,18 @@ const runtime = defineService(
       return accepted;
     }),
 
+    /**
+     * Removing somebody. Owner-gated by the registry, and - like a demotion - refused when the
+     * seat is the organisation's last owner, including an owner removing their own seat.
+     */
     handlerFor("member", "delete", async ({ ctx, input }) => {
       const removed = await identityService.removeMember({
         organizationId: ctx.orgId,
         memberId: input.memberId,
       });
-      if (removed === null) {
-        throw new ServiceError("NOT_FOUND", "That person is not in this organisation.");
-      }
-      return removed;
+      if (removed.outcome === "missing") throw notInOrganisation();
+      if (removed.outcome === "last_owner") throw lastOwner();
+      return { id: removed.id };
     }),
 
     handlerFor("invitation", "read", async ({ ctx }) => ({
@@ -117,27 +119,18 @@ const runtime = defineService(
       if (!roleAtLeast(ctx.role, input.role)) {
         throw new ServiceError("PERMISSION_DENIED", "You cannot grant a role above your own.");
       }
-      const target = await identityService.memberIn({
-        organizationId: ctx.orgId,
-        memberId: input.memberId,
-      });
-      if (target === null) {
-        throw new ServiceError("NOT_FOUND", "That person is not in this organisation.");
-      }
       // Demoting the last owner leaves an organisation nobody can administer.
-      if (normalizeRole(target.role) === HIGHEST_ROLE && input.role !== HIGHEST_ROLE) {
-        await assertNotTheLastOwner(ctx.orgId);
-      }
       const updated = await identityService.setMemberRole({
         organizationId: ctx.orgId,
         memberId: input.memberId,
         role: input.role,
       });
-      if (updated === null) throw new ServiceError("INTERNAL", "The role was not changed.");
+      if (updated.outcome === "missing") throw notInOrganisation();
+      if (updated.outcome === "last_owner") throw lastOwner();
       return {
-        ...updated,
-        role: normalizeRole(updated.role),
-        stations: [...normalizeStations(updated.stations)],
+        ...updated.seat,
+        role: normalizeRole(updated.seat.role),
+        stations: [...normalizeStations(updated.seat.stations)],
       };
     }),
 
@@ -225,13 +218,15 @@ const runtime = defineService(
         userId: ctx.userId,
       });
       if (own === null) throw new ServiceError("NOT_FOUND", "You are not in this organisation.");
-      if (normalizeRole(own.role) === HIGHEST_ROLE) await assertNotTheLastOwner(ctx.orgId);
       const removed = await identityService.removeMember({
         organizationId: ctx.orgId,
         memberId: own.id,
       });
-      if (removed === null) throw new ServiceError("INTERNAL", "You were not removed.");
-      return removed;
+      if (removed.outcome === "missing") {
+        throw new ServiceError("NOT_FOUND", "You are not in this organisation.");
+      }
+      if (removed.outcome === "last_owner") throw lastOwner();
+      return { id: removed.id };
     }),
   ],
   { secret },
@@ -245,16 +240,16 @@ async function main() {
         queue: queueGroup("identity"),
         handler: (raw, subject) => runtime.handle(raw, subject),
         unreadable: runtime.unreadable,
+        overloaded: (raw) => runtime.overloaded(raw),
       });
     } else {
-      void consume({
+      await consume({
         stream: "CMD",
         durable: `identity-${route.resource}-${route.operation}`,
         filterSubject: route.subject,
-        handler: async (raw, subject) => {
-          const reply = await runtime.handle(raw, subject);
-          if (!reply.ok) throw new Error(reply.error.message);
-        },
+        // Commands keep the stream's order (concurrency 1): their handlers dedupe by
+        // check-then-skip, which a twin running beside them would race.
+        handler: async (raw, subject) => settleCommand(await runtime.handle(raw, subject)),
       });
     }
     console.info(`[identity] serving ${route.subject} (${route.transport})`);
@@ -266,5 +261,9 @@ main().catch((error) => {
   process.exit(1);
 });
 
-process.on("SIGINT", () => void closeConnection().then(() => process.exit(0)));
-process.on("SIGTERM", () => void closeConnection().then(() => process.exit(0)));
+/**
+ * SIGTERM drains every subscription and consumer, waits for their in-flight work, then
+ * closes the database pool and the bus. See packages/transport/src/lifecycle.ts.
+ */
+onShutdown(closeDatabases);
+installShutdown();

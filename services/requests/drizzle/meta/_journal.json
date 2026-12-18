@@ -8,6 +8,20 @@
       "when": 1787378798738,
       "tag": "0000_daffy_blur",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797539029926,
+      "tag": "0001_brainy_cassandra_nova",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797577176867,
+      "tag": "0002_request_place_kind",
+      "breakpoints": true
     }
   ]
 }

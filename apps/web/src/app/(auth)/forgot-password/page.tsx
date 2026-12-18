@@ -7,15 +7,20 @@
  *        an account.
  * HOW    forgetPassword from @foodos/auth/client with redirectTo pointing at
  *        /reset-password, where the token in the link is exchanged for a new password.
+ *        Once sent, the form gives way to the confirmation, with a way back to it for a
+ *        mistyped address.
  * WHERE  apps/web/src/app/(auth)/reset-password/page.tsx, packages/auth/src/auth.ts
  */
 "use client";
 
 import { requestPasswordReset } from "@foodos/auth/client";
-import { Alert } from "@foodos/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@foodos/ui/alert";
 import { Button } from "@foodos/ui/button";
-import { Field } from "@foodos/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@foodos/ui/field";
 import { Input } from "@foodos/ui/input";
+import { Spinner } from "@foodos/ui/spinner";
+import { MailOpen01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -54,26 +59,49 @@ export default function ForgotPasswordPage() {
       }
     >
       {sent ? (
-        <Alert tone="success">If an account exists for {email}, a reset link is on its way.</Alert>
+        <div className="flex flex-col gap-4">
+          <Alert variant="success">
+            <HugeiconsIcon icon={MailOpen01Icon} strokeWidth={2} />
+            <AlertTitle>Check your email</AlertTitle>
+            <AlertDescription>
+              If an account exists for {email}, a reset link is on its way.
+            </AlertDescription>
+          </Alert>
+          <Button
+            variant="outline"
+            className="w-full"
+            onClick={() => {
+              setSent(false);
+            }}
+          >
+            Use a different email
+          </Button>
+        </div>
       ) : (
         <form
-          className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
             void handleSend();
           }}
         >
-          <Field label="Email">
-            <Input
-              type="email"
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </Field>
-          <Button type="submit" className="w-full" loading={pending}>
-            Send reset link
-          </Button>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="forgot-email">Email</FieldLabel>
+              <Input
+                id="forgot-email"
+                type="email"
+                autoComplete="email"
+                required
+                placeholder="you@restaurant.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </Field>
+            <Button type="submit" size="lg" className="w-full" disabled={pending}>
+              {pending ? <Spinner data-icon="inline-start" /> : null}
+              {pending ? "Sending…" : "Send reset link"}
+            </Button>
+          </FieldGroup>
         </form>
       )}
     </AuthShell>

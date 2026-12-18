@@ -8,6 +8,13 @@
       "when": 1787404843753,
       "tag": "0000_wild_multiple_man",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797539050910,
+      "tag": "0001_misty_scarlet_witch",
+      "breakpoints": true
     }
   ]
 }

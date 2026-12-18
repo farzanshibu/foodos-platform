@@ -9,9 +9,9 @@
  */
 import "server-only";
 
-import { and, asc, count, desc, eq, lt } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lt } from "drizzle-orm";
 
-import { db } from "./db";
+import { db, type Executor } from "./db";
 import { branch, branchHours, restaurant } from "./schema";
 
 type Scope = { organizationId: string };
@@ -66,6 +66,22 @@ export const restaurantService = {
         ),
       );
     return row?.value ?? 0;
+  },
+
+  /** `branchCount` for a whole page of restaurants, as one grouped query instead of one each. */
+  async branchCounts(args: Scope & { restaurantIds: readonly string[] }) {
+    if (args.restaurantIds.length === 0) return new Map<string, number>();
+    const rows = await db
+      .select({ restaurantId: branch.restaurantId, value: count() })
+      .from(branch)
+      .where(
+        and(
+          eq(branch.organizationId, args.organizationId),
+          inArray(branch.restaurantId, [...args.restaurantIds]),
+        ),
+      )
+      .groupBy(branch.restaurantId);
+    return new Map(rows.map((row) => [row.restaurantId, row.value]));
   },
 
   async create(values: typeof restaurant.$inferInsert) {
@@ -126,8 +142,11 @@ export const branchService = {
     return row ?? null;
   },
 
-  async update(args: Scope & { id: string; patch: Partial<typeof branch.$inferInsert> }) {
-    const [row] = await db
+  async update(
+    args: Scope & { id: string; patch: Partial<typeof branch.$inferInsert> },
+    run: Executor = db,
+  ) {
+    const [row] = await run
       .update(branch)
       .set({ ...args.patch, updatedAt: new Date() })
       .where(and(eq(branch.organizationId, args.organizationId), eq(branch.id, args.id)))
@@ -143,29 +162,52 @@ export const branchService = {
     return row ?? null;
   },
 
-  async hoursFor(args: Scope & { branchIds: readonly string[] }) {
-    if (args.branchIds.length === 0) return [];
-    const rows = await db
+  hoursFor(args: Scope & { branchIds: readonly string[] }) {
+    if (args.branchIds.length === 0) return Promise.resolve([]);
+    // Only the branches asked about. It used to read every hours row the organisation has
+    // and filter here, which made every branch read - and so every order, which reads its
+    // branch - cost a scan that grew with the chain.
+    return db
       .select()
       .from(branchHours)
-      .where(eq(branchHours.organizationId, args.organizationId))
-      .orderBy(asc(branchHours.dayOfWeek));
-    const wanted = new Set(args.branchIds);
-    return rows.filter((row) => wanted.has(row.branchId));
-  },
-
-  /** The whole week, replaced. A partial write is how a branch opens on a day nobody meant. */
-  async replaceHours(
-    args: Scope & { branchId: string; rows: ReadonlyArray<typeof branchHours.$inferInsert> },
-  ) {
-    await db
-      .delete(branchHours)
       .where(
         and(
           eq(branchHours.organizationId, args.organizationId),
-          eq(branchHours.branchId, args.branchId),
+          inArray(branchHours.branchId, [...args.branchIds]),
         ),
+      )
+      .orderBy(asc(branchHours.dayOfWeek));
+  },
+
+  /**
+   * The whole week, replaced - and, when asked, the branch's live switch with it - in one
+   * transaction. A partial write is how a branch opens on a day nobody meant: the delete used
+   * to commit on its own, so an insert the database refused left a branch with no hours at
+   * all, and a failed live switch after it left new hours on a branch nobody had re-opened.
+   * Returns the branch as written, or null when only the hours changed.
+   */
+  setWeek(
+    args: Scope & {
+      branchId: string;
+      rows: ReadonlyArray<typeof branchHours.$inferInsert>;
+      isLive?: boolean;
+    },
+  ) {
+    return db.transaction(async (tx) => {
+      await tx
+        .delete(branchHours)
+        .where(
+          and(
+            eq(branchHours.organizationId, args.organizationId),
+            eq(branchHours.branchId, args.branchId),
+          ),
+        );
+      if (args.rows.length > 0) await tx.insert(branchHours).values([...args.rows]);
+      if (args.isLive === undefined) return null;
+      return branchService.update(
+        { organizationId: args.organizationId, id: args.branchId, patch: { isLive: args.isLive } },
+        tx,
       );
-    if (args.rows.length > 0) await db.insert(branchHours).values([...args.rows]);
+    });
   },
 };

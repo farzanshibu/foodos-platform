@@ -1,0 +1,1 @@
+CREATE INDEX "flr_place_section_idx" ON "flr_place" USING btree ("section_id");

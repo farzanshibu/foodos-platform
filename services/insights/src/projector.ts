@@ -173,6 +173,7 @@ async function syncOrder(ctx: ServiceContext, orderId: string) {
     discountPaise: order.discountPaise,
     taxPaise: order.taxPaise,
     totalPaise: order.totalPaise,
+    tipPaise: order.tipPaise,
     lines,
     placedAt: order.placedAt,
   });

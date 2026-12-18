@@ -14,10 +14,12 @@
 "use client";
 
 import { type AccessDecision, BILLING_HREF, PLANS } from "@foodos/registry";
-import { Lock } from "lucide-react";
+import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 
 import { cn } from "../lib/utils";
-import { buttonVariants } from "./ui/button";
+import { Alert, AlertAction, AlertTitle } from "./ui/alert";
+import { Button } from "./ui/button";
 
 /** The refused half of a decision - the only half that carries copy worth showing. */
 export type AccessDenial = Extract<AccessDecision, { allowed: false }>;
@@ -39,21 +41,14 @@ export function UpgradePrompt({
   }
 
   return (
-    <div
-      className={cn(
-        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-accent bg-accent/60 px-3.5 py-3 text-sm",
-        className,
-      )}
-    >
-      <Lock className="size-4 shrink-0 text-accent-foreground" aria-hidden="true" />
-      <p className="min-w-0 flex-1 text-accent-foreground">{decision.upgradeMessage}</p>
-      <a
-        className={buttonVariants({ variant: "default", size: "sm" })}
-        href={BILLING_HREF}
-        title={PLANS[next].tagline}
-      >
-        See {PLANS[next].label}
-      </a>
-    </div>
+    <Alert variant="info" className={className}>
+      <HugeiconsIcon icon={SquareLock02Icon} strokeWidth={2} />
+      <AlertTitle className="pr-2">{decision.upgradeMessage}</AlertTitle>
+      <AlertAction>
+        <Button size="sm" title={PLANS[next].tagline} render={<a href={BILLING_HREF} />}>
+          See {PLANS[next].label}
+        </Button>
+      </AlertAction>
+    </Alert>
   );
 }

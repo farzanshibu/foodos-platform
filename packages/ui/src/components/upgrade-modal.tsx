@@ -28,9 +28,18 @@ import {
   type ResourceKey,
   yearlySavings,
 } from "@foodos/registry";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { AlertCircleIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 
 import { cn } from "../lib/utils";
+import { Alert, AlertTitle } from "./ui/alert";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "./ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Spinner } from "./ui/spinner";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 
 const billingHref = NAV_ITEMS.find((item) => item.resource === "billing")?.href;
 
@@ -88,31 +97,36 @@ function ModalPlanCard({ plan, current, highlighted, pending, onStart }: PlanCar
         ? `Switch to ${PLANS[plan].label}`
         : `Upgrade to ${PLANS[plan].label}`;
   return (
-    <div
+    <Card
+      size="sm"
       className={cn(
-        "flex flex-col rounded-lg border p-5",
-        isCurrent ? "border-primary" : "border-border",
-        highlighted && !isCurrent && !isDowngrade ? "ring-1 ring-primary" : undefined,
+        isCurrent && "ring-2 ring-primary",
+        highlighted && !isCurrent && !isDowngrade && "ring-2 ring-primary/40",
       )}
     >
-      <h3 className="font-medium">{PLANS[plan].label}</h3>
-      <p className="text-2xl font-semibold tabular-nums">{priceLabel(plan)}</p>
-      {savings === null ? null : <p className="text-xs text-muted-foreground">{savings}</p>}
-      <p className="mt-2 text-sm text-muted-foreground">{PLANS[plan].tagline}</p>
-      <button
-        className={cn(
-          "mt-4 rounded-md px-3 py-2 text-sm font-medium",
-          isCurrent
-            ? "cursor-default border border-border text-muted-foreground"
-            : "bg-primary text-primary-foreground hover:bg-primary/90",
-        )}
-        disabled={isCurrent || pending}
-        onClick={() => onStart(plan)}
-        type="button"
-      >
-        {label}
-      </button>
-    </div>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          {PLANS[plan].label}
+          {isCurrent ? <Badge variant="secondary">Current</Badge> : null}
+        </CardTitle>
+        <CardDescription>{PLANS[plan].tagline}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-0.5">
+        <p className="font-semibold text-2xl tabular-nums">{priceLabel(plan)}</p>
+        {savings === null ? null : <p className="text-muted-foreground text-xs">{savings}</p>}
+      </CardContent>
+      <CardFooter className="mt-auto">
+        <Button
+          className="w-full"
+          variant={isCurrent || isDowngrade ? "outline" : "default"}
+          disabled={isCurrent || pending}
+          onClick={() => onStart(plan)}
+        >
+          {pending && !isCurrent ? <Spinner data-icon="inline-start" /> : null}
+          {label}
+        </Button>
+      </CardFooter>
+    </Card>
   );
 }
 
@@ -141,17 +155,6 @@ export function UpgradeModalProvider({
   const close = useCallback(() => setIsOpen(false), []);
   const state = useMemo(() => ({ open, close }), [open, close]);
 
-  // Escape is the keyboard way out. A focus trap would need a ref map over every control;
-  // the close button is first in DOM order, which tab reaches immediately.
-  useEffect(() => {
-    if (!isOpen) return;
-    function onKey(event: KeyboardEvent): void {
-      if (event.key === "Escape") close();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, close]);
-
   const rows = featureRows();
 
   async function start(plan: PlanKey): Promise<void> {
@@ -173,103 +176,79 @@ export function UpgradeModalProvider({
   return (
     <UpgradeModalContext.Provider value={state}>
       {children}
-      {isOpen ? (
-        <div
-          // A modal is not anchored to a trigger, so it does not fly out of one: it fades
-          // and lifts four pixels, which reads as "this arrived" without implying a origin
-          // it does not have.
-          className="fixed inset-0 z-50 animate-enter overflow-y-auto bg-background/95 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Upgrade your plan"
-        >
-          <div className="mx-auto max-w-5xl px-6 py-10">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-2xl font-semibold">Choose your plan</h2>
-                <p className="text-sm text-muted-foreground">
-                  {trigger === null
-                    ? "Every limit in one place."
-                    : `You have reached the ${PLANS[current].label} plan's ${rows.find((row) => row.resource === trigger)?.label ?? trigger} limit.`}
-                </p>
-              </div>
-              <button
-                className="rounded-md px-3 py-1 text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-                onClick={close}
-                type="button"
-              >
-                Close
-              </button>
-            </div>
+      <Dialog open={isOpen} onOpenChange={(next) => setIsOpen(next)}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-4xl">
+          <DialogHeader>
+            <DialogTitle className="text-xl">Choose your plan</DialogTitle>
+            <DialogDescription>
+              {trigger === null
+                ? "Every limit in one place."
+                : `You have reached the ${PLANS[current].label} plan's ${rows.find((row) => row.resource === trigger)?.label ?? trigger} limit.`}
+            </DialogDescription>
+          </DialogHeader>
 
-            {refusal === null ? null : (
-              <p
-                className="mt-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-                role="alert"
-              >
-                {refusal}
-              </p>
-            )}
+          {refusal === null ? null : (
+            <Alert variant="destructive">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertTitle>{refusal}</AlertTitle>
+            </Alert>
+          )}
 
-            {/* Capped and centred, so two plans and four plans both look deliberate. */}
-            <div className="mx-auto mt-8 grid max-w-4xl gap-4 sm:grid-cols-3">
-              {PLANS_ASCENDING.map((plan) => (
-                <ModalPlanCard
-                  key={plan}
-                  plan={plan}
-                  current={current}
-                  highlighted={trigger !== null}
-                  pending={pending !== null}
-                  onStart={(target) => void start(target)}
-                />
-              ))}
-            </div>
-
-            <h3 className="mt-10 text-lg font-medium">What each plan includes</h3>
-            <div className="mt-3 overflow-x-auto rounded-lg border border-border">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/40">
-                    <th className="px-4 py-2 text-left font-medium">Feature</th>
-                    {PLANS_ASCENDING.map((plan) => (
-                      <th key={plan} className="px-4 py-2 text-right font-medium">
-                        {PLANS[plan].label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => (
-                    <tr
-                      key={row.resource}
-                      className={cn(
-                        "border-b border-border last:border-b-0",
-                        trigger === row.resource ? "bg-primary/5" : undefined,
-                      )}
-                    >
-                      <td className="px-4 py-2">{row.label}</td>
-                      {PLANS_ASCENDING.map((plan) => (
-                        <td key={plan} className="px-4 py-2 text-right tabular-nums">
-                          {formatLimit(row.limits[plan])}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <p className="mt-6 text-sm text-muted-foreground">
-              Prefer to look around first?{" "}
-              {billingHref === undefined ? null : (
-                <a className="underline" href={billingHref}>
-                  See usage per feature
-                </a>
-              )}
-            </p>
+          {/* Capped and centred, so two plans and four plans both look deliberate. */}
+          <div className="grid gap-3 sm:grid-cols-3">
+            {PLANS_ASCENDING.map((plan) => (
+              <ModalPlanCard
+                key={plan}
+                plan={plan}
+                current={current}
+                highlighted={trigger !== null}
+                pending={pending === plan}
+                onStart={(target) => void start(target)}
+              />
+            ))}
           </div>
-        </div>
-      ) : null}
+
+          <div className="flex flex-col gap-2">
+            <h3 className="font-medium">What each plan includes</h3>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Feature</TableHead>
+                  {PLANS_ASCENDING.map((plan) => (
+                    <TableHead key={plan} className="text-right">
+                      {PLANS[plan].label}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => (
+                  <TableRow
+                    key={row.resource}
+                    data-state={trigger === row.resource ? "selected" : undefined}
+                  >
+                    <TableCell>{row.label}</TableCell>
+                    {PLANS_ASCENDING.map((plan) => (
+                      <TableCell key={plan} className="text-right tabular-nums">
+                        {formatLimit(row.limits[plan])}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+
+          {billingHref === undefined ? null : (
+            <p className="text-muted-foreground text-sm">
+              Prefer to look around first?{" "}
+              <a className="underline underline-offset-3 hover:text-foreground" href={billingHref}>
+                See usage per feature
+              </a>
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
     </UpgradeModalContext.Provider>
   );
 }

@@ -4,6 +4,9 @@
  * WHY    Hours are saved as a whole week at once, never a day at a time. A partial write is
  *        how a branch ends up open on a day nobody meant to open it, and "open now" on the
  *        customer side is computed from these seven rows in the branch's own timezone.
+ * HOW    The week is edited in a side panel so the list stays where it was; it starts from
+ *        what the branch holds each time it opens, and Save sends all seven days. Starting or
+ *        stopping service rides on the same write, because the endpoint takes both together.
  * WHERE  services/catalog/src/restaurant.handlers.ts
  */
 "use client";
@@ -11,20 +14,50 @@
 import type { OutputOf } from "@foodos/contracts";
 import { Badge } from "@foodos/ui/badge";
 import { Button } from "@foodos/ui/button";
-import { Card, CardContent } from "@foodos/ui/card";
 import { Denial } from "@foodos/ui/denial";
-import { Gate } from "@foodos/ui/gate";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@foodos/ui/field";
+import { Gate, useAccess } from "@foodos/ui/gate";
+import { Input } from "@foodos/ui/input";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@foodos/ui/item";
+import { Spinner } from "@foodos/ui/spinner";
+import { Switch } from "@foodos/ui/switch";
+import { toast } from "@foodos/ui/toast";
+import { Add01Icon, Clock01Icon, Location01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { CreateRow, controlClass, Field, ListCard, ListRow } from "@/features/manage/inline-create";
+import {
+  CreateRow,
+  DataList,
+  FormSheet,
+  OptionSelect,
+  useConfirm,
+} from "@/features/manage/inline-create";
 import { Empty, PageShell } from "@/features/manage/page-shell";
 import { useTRPC } from "@/trpc/react";
 
 type Restaurant = OutputOf<"restaurant", "read">["items"][number];
 type Branch = OutputOf<"branch", "read">["items"][number];
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const DAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function BranchesManager({
   restaurants,
@@ -38,7 +71,8 @@ export function BranchesManager({
   const [name, setName] = useState("");
   const [city, setCity] = useState("");
   const [restaurantId, setRestaurantId] = useState(restaurants[0]?.id ?? "");
-  const [editing, setEditing] = useState<string | null>(null);
+  const editing = useConfirm<Branch>();
+  const canManage = useAccess("branch", "manage").allowed;
 
   const branches = useQuery(
     trpc.branch.list.queryOptions(
@@ -52,21 +86,64 @@ export function BranchesManager({
   };
   const create = useMutation(
     trpc.branch.create.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (created) => {
         setName("");
         setCity("");
+        toast.success(`${created.name} added`, {
+          description: "Set its hours, then start serving.",
+        });
         refresh();
       },
     }),
   );
   const setHours = useMutation(
     trpc.branch.setHours.mutationOptions({
-      onSuccess: () => {
-        setEditing(null);
+      onSuccess: (saved) => {
+        editing.setOpen(false);
+        toast.success(`${saved.name} saved`, {
+          description: saved.isLive ? "Serving guests." : "Not serving guests.",
+        });
         refresh();
       },
     }),
   );
+
+  const submit = () => {
+    if (name.trim() === "" || restaurantId === "") return;
+    create.mutate({
+      restaurantId,
+      name: name.trim(),
+      ...(city.trim() === "" ? {} : { city: city.trim() }),
+    });
+  };
+
+  const where = (branch: Branch) =>
+    `${branch.city ?? "No city set"} · ${branch.timezone}${branch.hours.length === 0 ? " · hours not set" : ""}`;
+
+  const status = (branch: Branch) => (
+    <div className="flex flex-wrap gap-1">
+      <Badge variant={branch.isOpenNow ? "success" : "secondary"}>
+        {branch.isOpenNow ? "Open now" : "Closed"}
+      </Badge>
+      <Badge variant={branch.isLive ? "info" : "outline"}>
+        {branch.isLive ? "Serving" : "Not serving"}
+      </Badge>
+    </div>
+  );
+
+  const hoursButton = (branch: Branch) =>
+    canManage ? (
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          editing.ask(branch);
+        }}
+      >
+        <HugeiconsIcon icon={Clock01Icon} strokeWidth={2} data-icon="inline-start" />
+        Hours
+      </Button>
+    ) : null;
 
   return (
     <PageShell
@@ -74,146 +151,137 @@ export function BranchesManager({
       description="Where you actually are. Each one has its own tables, codes and orders."
     >
       <Gate resource="branch" operation="create">
-        <CreateRow>
-          <Field label="Branch name">
-            <input
+        <CreateRow onSubmit={submit}>
+          <Field className="w-auto min-w-48 flex-1">
+            <FieldLabel htmlFor="branch-name">Branch name</FieldLabel>
+            <Input
+              id="branch-name"
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
               }}
               placeholder="Trivandrum"
-              className={controlClass}
+              autoComplete="off"
             />
           </Field>
-          <Field label="City" width="w-44">
-            <input
+          <Field className="w-full sm:w-44">
+            <FieldLabel htmlFor="branch-city">City</FieldLabel>
+            <Input
+              id="branch-city"
               value={city}
               onChange={(event) => {
                 setCity(event.target.value);
               }}
-              className={controlClass}
+              autoComplete="address-level2"
             />
           </Field>
           {restaurants.length <= 1 ? null : (
-            <Field label="Restaurant" width="w-48">
-              <select
+            <Field className="w-full sm:w-48">
+              <FieldLabel htmlFor="branch-restaurant">Restaurant</FieldLabel>
+              <OptionSelect
+                id="branch-restaurant"
                 value={restaurantId}
-                onChange={(event) => {
-                  setRestaurantId(event.target.value);
-                }}
-                className={controlClass}
-              >
-                {restaurants.map((restaurant) => (
-                  <option key={restaurant.id} value={restaurant.id}>
-                    {restaurant.name}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setRestaurantId}
+                options={restaurants.map((restaurant) => ({
+                  value: restaurant.id,
+                  label: restaurant.name,
+                }))}
+              />
             </Field>
           )}
           <Button
+            type="submit"
             disabled={create.isPending || name.trim() === "" || restaurantId === ""}
-            onClick={() => {
-              create.mutate({
-                restaurantId,
-                name: name.trim(),
-                ...(city.trim() === "" ? {} : { city: city.trim() }),
-              });
-            }}
           >
+            {create.isPending ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <HugeiconsIcon icon={Add01Icon} strokeWidth={2} data-icon="inline-start" />
+            )}
             Add branch
           </Button>
         </CreateRow>
       </Gate>
 
-      {create.error === null ? null : <Denial error={create.error} />}
-      {setHours.error === null ? null : <Denial error={setHours.error} />}
+      {create.error === null ? null : <Denial error={create.error} resource="branch" />}
+      {setHours.error === null ? null : <Denial error={setHours.error} resource="branch" />}
 
       {branches.data.items.length === 0 ? (
         <Empty
-          icon="📍"
+          icon={Location01Icon}
           title="No branches yet"
           detail="A restaurant needs at least one before it can go live or take an order."
         />
       ) : (
-        <ListCard>
-          <ul>
-            {branches.data.items.map((branch) => (
-              <li key={branch.id} className="space-y-2">
-                <BranchRow
-                  branch={branch}
-                  open={editing === branch.id}
-                  onToggle={() => {
-                    setEditing(editing === branch.id ? null : branch.id);
-                  }}
-                />
-                {editing === branch.id ? (
-                  <HoursEditor
-                    branch={branch}
-                    pending={setHours.isPending}
-                    onSave={(hours, isLive) => {
-                      setHours.mutate({ id: branch.id, hours, isLive });
-                    }}
-                  />
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </ListCard>
+        <DataList
+          caption="Branches"
+          rows={branches.data.items}
+          rowKey={(branch) => branch.id}
+          columns={[
+            {
+              key: "name",
+              header: "Branch",
+              cell: (branch) => <span className="font-medium">{branch.name}</span>,
+            },
+            {
+              key: "where",
+              header: "Where",
+              cell: (branch) => <span className="text-muted-foreground">{where(branch)}</span>,
+            },
+            { key: "status", header: "Status", cell: status },
+            {
+              key: "hours",
+              header: <span className="sr-only">Hours</span>,
+              className: "w-24 text-right",
+              cell: hoursButton,
+            },
+          ]}
+          item={(branch) => (
+            <Item variant="outline" size="sm">
+              <ItemContent className="min-w-0">
+                <ItemTitle>{branch.name}</ItemTitle>
+                <ItemDescription>{where(branch)}</ItemDescription>
+                {status(branch)}
+              </ItemContent>
+              <ItemActions>{hoursButton(branch)}</ItemActions>
+            </Item>
+          )}
+        />
+      )}
+
+      {editing.target === null ? null : (
+        <HoursSheet
+          key={editing.target.id}
+          branch={editing.target}
+          open={editing.open}
+          onOpenChange={editing.setOpen}
+          pending={setHours.isPending}
+          onSave={(hours, isLive) => {
+            if (editing.target === null) return;
+            setHours.mutate({ id: editing.target.id, hours, isLive });
+          }}
+        />
       )}
     </PageShell>
   );
 }
 
-function BranchRow({
+type Day = Branch["hours"][number];
+
+function HoursSheet({
   branch,
   open,
-  onToggle,
-}: {
-  branch: Branch;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const where = branch.city ?? "No city set";
-  const hoursNote = branch.hours.length === 0 ? " · hours not set" : "";
-
-  return (
-    <ListRow
-      title={branch.name}
-      subtitle={`${where} · ${branch.timezone}${hoursNote}`}
-      meta={
-        <div className="flex gap-1">
-          <Badge variant={branch.isOpenNow ? "secondary" : "outline"}>
-            {branch.isOpenNow ? "Open now" : "Closed"}
-          </Badge>
-          <Badge variant={branch.isLive ? "secondary" : "outline"}>
-            {branch.isLive ? "Serving" : "Not serving"}
-          </Badge>
-        </div>
-      }
-      actions={
-        <Gate resource="branch" operation="manage">
-          <Button size="sm" variant="outline" onClick={onToggle}>
-            {open ? "Close" : "Hours"}
-          </Button>
-        </Gate>
-      }
-    />
-  );
-}
-
-type Row = { dayOfWeek: number; opensAt: string; closesAt: string; isClosed: boolean };
-
-function HoursEditor({
-  branch,
+  onOpenChange,
   onSave,
   pending,
 }: {
   branch: Branch;
-  onSave: (hours: Row[], isLive: boolean) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSave: (hours: Day[], isLive: boolean) => void;
   pending: boolean;
 }) {
-  const [rows, setRows] = useState<Row[]>(() =>
+  const [days, setDays] = useState<Day[]>(() =>
     DAYS.map((_, day) => {
       const held = branch.hours.find((entry) => entry.dayOfWeek === day);
       return {
@@ -224,83 +292,108 @@ function HoursEditor({
       };
     }),
   );
+  const [tried, setTried] = useState(false);
+
+  const edit = (index: number, change: Partial<Day>) => {
+    setDays((current) =>
+      current.map((entry, position) => (position === index ? { ...entry, ...change } : entry)),
+    );
+  };
+  const valid = days.every(
+    (day) => day.isClosed || (CLOCK.test(day.opensAt) && CLOCK.test(day.closesAt)),
+  );
+  const save = (isLive: boolean) => {
+    setTried(true);
+    if (valid) onSave(days, isLive);
+  };
 
   return (
-    <Card>
-      <CardContent className="space-y-3 p-4">
-        <p className="text-muted-foreground text-sm">
-          Closing earlier than opening means you trade past midnight — 22:00 to 02:00 is a late bar,
-          not a mistake.
-        </p>
-        {rows.map((row, index) => (
-          <div key={row.dayOfWeek} className="flex flex-wrap items-center gap-2">
-            <span className="w-10 text-foreground text-sm">{DAYS[row.dayOfWeek]}</span>
-            <input
-              type="time"
-              value={row.opensAt}
-              disabled={row.isClosed}
-              onChange={(event) => {
-                const opensAt = event.target.value;
-                setRows((current) =>
-                  current.map((entry, position) =>
-                    position === index ? { ...entry, opensAt } : entry,
-                  ),
-                );
-              }}
-              className="rounded-md border border-border bg-background px-2 py-1 text-sm"
-            />
-            <span className="text-muted-foreground text-sm">to</span>
-            <input
-              type="time"
-              value={row.closesAt}
-              disabled={row.isClosed}
-              onChange={(event) => {
-                const closesAt = event.target.value;
-                setRows((current) =>
-                  current.map((entry, position) =>
-                    position === index ? { ...entry, closesAt } : entry,
-                  ),
-                );
-              }}
-              className="rounded-md border border-border bg-background px-2 py-1 text-sm"
-            />
-            <label className="flex items-center gap-1 text-muted-foreground text-sm">
-              <input
-                type="checkbox"
-                checked={row.isClosed}
-                onChange={(event) => {
-                  const isClosed = event.target.checked;
-                  setRows((current) =>
-                    current.map((entry, position) =>
-                      position === index ? { ...entry, isClosed } : entry,
-                    ),
-                  );
-                }}
-              />
-              closed
-            </label>
-          </div>
-        ))}
-        <div className="flex gap-2">
+    <FormSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`${branch.name} hours`}
+      description={`In ${branch.timezone}. Closing earlier than opening means you trade past midnight - 22:00 to 02:00 is a late bar, not a mistake.`}
+      onSubmit={() => {
+        save(branch.isLive);
+      }}
+      submit={
+        <>
           <Button
+            type="button"
+            variant="secondary"
             disabled={pending}
             onClick={() => {
-              onSave(rows, branch.isLive);
-            }}
-          >
-            Save hours
-          </Button>
-          <Button
-            variant="outline"
-            disabled={pending}
-            onClick={() => {
-              onSave(rows, !branch.isLive);
+              save(!branch.isLive);
             }}
           >
             {branch.isLive ? "Save and stop serving" : "Save and start serving"}
           </Button>
-        </div>
-      </CardContent>
-    </Card>
+          <Button type="submit" disabled={pending}>
+            {pending ? <Spinner data-icon="inline-start" /> : null}
+            Save hours
+          </Button>
+        </>
+      }
+    >
+      <FieldSet>
+        <FieldLegend className="sr-only">Opening hours</FieldLegend>
+        <FieldGroup className="gap-4">
+          {days.map((day, index) => {
+            const label = DAYS[day.dayOfWeek] ?? "";
+            const bad =
+              tried && !day.isClosed && !(CLOCK.test(day.opensAt) && CLOCK.test(day.closesAt));
+            return (
+              <Field
+                key={day.dayOfWeek}
+                orientation="horizontal"
+                className="flex-wrap"
+                data-invalid={bad}
+              >
+                <Switch
+                  id={`open-${String(day.dayOfWeek)}`}
+                  checked={!day.isClosed}
+                  onCheckedChange={(isOpen) => {
+                    edit(index, { isClosed: !isOpen });
+                  }}
+                />
+                <FieldLabel htmlFor={`open-${String(day.dayOfWeek)}`} className="w-24 flex-none">
+                  {label}
+                </FieldLabel>
+                {day.isClosed ? (
+                  <FieldDescription className="flex-1">Closed all day</FieldDescription>
+                ) : (
+                  <div className="flex flex-1 items-center gap-2">
+                    <Input
+                      type="time"
+                      aria-label={`${label} opens`}
+                      aria-invalid={bad}
+                      value={day.opensAt}
+                      className="w-28"
+                      onChange={(event) => {
+                        edit(index, { opensAt: event.target.value });
+                      }}
+                    />
+                    <span className="text-muted-foreground text-sm">to</span>
+                    <Input
+                      type="time"
+                      aria-label={`${label} closes`}
+                      aria-invalid={bad}
+                      value={day.closesAt}
+                      className="w-28"
+                      onChange={(event) => {
+                        edit(index, { closesAt: event.target.value });
+                      }}
+                    />
+                  </div>
+                )}
+              </Field>
+            );
+          })}
+        </FieldGroup>
+        {tried && !valid ? (
+          <FieldError>Give every open day both a time it opens and a time it closes.</FieldError>
+        ) : null}
+      </FieldSet>
+    </FormSheet>
   );
 }

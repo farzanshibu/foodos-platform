@@ -1,35 +1,30 @@
 /**
- * SOT: separator, divider
- * WHAT   A one-pixel rule between sections.
- * WHY    Decorative by default: a divider that a screen reader announces is noise, so it is
- *        aria-hidden unless a caller says it separates something meaningful.
+ * SOT: separator, separator-primitive
+ * WHAT   shadcn separator on UI SDK, style ui-sdk-rhea (preset b5LCkvXCy).
+ * WHY    One vocabulary for every surface. Restyle by editing variants here, never per call site.
+ * WHERE  packages/ui/components.json, apps/web/src/app/globals.css
  */
-import type * as React from "react";
+"use client";
 
+import { Separator as SeparatorPrimitive } from "@ui-sdk/react/separator";
+import type * as React from "react";
 import { cn } from "../../lib/utils";
 
-export function Separator({
+function Separator({
   className,
   orientation = "horizontal",
-  decorative = true,
   ...props
-}: React.HTMLAttributes<HTMLDivElement> & {
-  readonly orientation?: "horizontal" | "vertical";
-  readonly decorative?: boolean;
-}) {
+}: React.ComponentProps<typeof SeparatorPrimitive>) {
   return (
-    <div
-      // A decorative rule is removed from the tree entirely; a meaningful one is a separator
-      // and only then may it declare an orientation.
-      {...(decorative
-        ? { role: "none" as const }
-        : { role: "separator" as const, "aria-orientation": orientation })}
+    <SeparatorPrimitive
+      orientation={orientation}
       className={cn(
-        "shrink-0 bg-border",
-        orientation === "horizontal" ? "h-px w-full" : "h-full w-px",
+        "shrink-0 bg-border data-horizontal:h-px data-horizontal:w-full data-vertical:w-px data-vertical:self-stretch",
         className,
       )}
       {...props}
     />
   );
 }
+
+export { Separator };

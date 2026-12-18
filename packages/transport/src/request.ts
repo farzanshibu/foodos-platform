@@ -25,7 +25,18 @@ import {
 import { env } from "@foodos/env";
 import { z } from "zod";
 
-import { connection, decode, encode, js } from "./connection";
+import { connection, decode, encode, holding, js } from "./connection";
+
+/**
+ * Read once. `env.envelopeSecret()` re-validates the value on every call - and in development
+ * warns about a placeholder on every call - which put a validation pass and, locally, a log
+ * line in front of every reply this process verified.
+ */
+let secret: string | undefined;
+function envelopeSecret(): string {
+  secret ??= env.envelopeSecret();
+  return secret;
+}
 
 /**
  * Over HTTPS to the process that holds the bus connections, when one is configured. The
@@ -49,7 +60,11 @@ async function bridgePost(path: string, body: unknown, timeoutMs: number): Promi
 }
 
 /** The bus half of an RPC, with no verification: raw reply bytes, decoded. */
-export async function rpcRaw(subject: string, envelope: Envelope, timeoutMs: number): Promise<unknown> {
+export async function rpcRaw(
+  subject: string,
+  envelope: Envelope,
+  timeoutMs: number,
+): Promise<unknown> {
   if (env.busBridgeUrl() !== null) {
     return (await bridgePost("/bridge/rpc", { subject, envelope, timeoutMs }, timeoutMs)).json();
   }
@@ -57,14 +72,16 @@ export async function rpcRaw(subject: string, envelope: Envelope, timeoutMs: num
 }
 
 /** Straight to NATS. What the bridge itself calls, and what everything uses without one. */
-export async function rpcRawDirect(
+export function rpcRawDirect(
   subject: string,
   envelope: Envelope,
   timeoutMs: number,
 ): Promise<unknown> {
-  const nc = await connection();
-  const message = await nc.request(subject, encode(envelope), { timeout: timeoutMs });
-  return decode(message.data);
+  return holding(async () => {
+    const nc = await connection();
+    const message = await nc.request(subject, encode(envelope), { timeout: timeoutMs });
+    return decode(message.data);
+  });
 }
 
 /** Synchronous call. Rejects on timeout so the gateway can map it to a clean error. */
@@ -102,7 +119,7 @@ export async function rpcRequest<TReply>(args: {
       },
       answered,
       reply.signature,
-      env.envelopeSecret(),
+      envelopeSecret(),
     )
   ) {
     throw new ServiceError(
@@ -150,16 +167,20 @@ export async function publishCommandDirect(args: {
   subject: string;
   envelope: Envelope;
 }): Promise<void> {
-  const stream = await js();
-  await stream.publish(args.subject, encode(args.envelope), {
-    msgID: args.envelope.meta.requestId,
+  await holding(async () => {
+    const stream = await js();
+    await stream.publish(args.subject, encode(args.envelope), {
+      msgID: args.envelope.meta.requestId,
+    });
   });
 }
 
 /** A fact that already happened. Fire and forget, but durable. */
 export async function publishEvent(args: { subject: string; envelope: Envelope }): Promise<void> {
-  const stream = await js();
-  await stream.publish(args.subject, encode(args.envelope), {
-    msgID: `${args.envelope.meta.requestId}:evt`,
+  await holding(async () => {
+    const stream = await js();
+    await stream.publish(args.subject, encode(args.envelope), {
+      msgID: `${args.envelope.meta.requestId}:evt`,
+    });
   });
 }

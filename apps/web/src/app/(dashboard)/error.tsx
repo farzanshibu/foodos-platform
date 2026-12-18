@@ -13,9 +13,11 @@
  *        boundary asks for it to be woken and retries by itself a few times, instead of
  *        leaving a person to press the button every ten seconds for a minute.
  * HOW    It sits inside (dashboard)/layout.tsx, so the sidebar, the viewer context and the
- *        route guard all survive: only the page area is replaced, and `reset()` re-renders
- *        it without a full navigation. A throw in the LAYOUT itself is above this boundary
- *        and is caught by app/global-error.tsx instead - the two are not interchangeable.
+ *        route guard all survive: only the page area is replaced. Recovery is `retry()`, not
+ *        `reset()`: `reset` only clears the boundary and re-renders the same failed server
+ *        payload, while `retry` fetches the segment again - which is the whole point when
+ *        the failure was a service that has since woken up. A throw in the LAYOUT itself is
+ *        above this boundary and is caught by app/global-error.tsx instead.
  * HOW    The message is deliberately not read off `error.message`. React replaces a server
  *        error with a generic one in production and keeps only `digest`, so anything parsed
  *        out of it here would be a string that exists in development and not in production.
@@ -24,18 +26,30 @@
  * WHERE  apps/web/src/app/global-error.tsx, apps/web/src/app/api/wake/route.ts
  */
 import { Button } from "@foodos/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@foodos/ui/empty";
+import { Spinner } from "@foodos/ui/spinner";
+import { Home01Icon, RefreshIcon, ServerCrashIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 const RETRY_MS = 8_000;
 const MAX_AUTO_RETRIES = 10;
 
-export default function DashboardError({
-  error,
-  reset,
-}: {
-  error: Error & { digest?: string };
-  reset: () => void;
-}) {
+/** The server log correlation id, when the thrown value carries one. */
+function digestOf(error: unknown): string | null {
+  if (typeof error !== "object" || error === null || !("digest" in error)) return null;
+  return typeof error.digest === "string" ? error.digest : null;
+}
+
+export default function DashboardError({ error, retry }: { error: unknown; retry: () => void }) {
   const [attempt, setAttempt] = useState(0);
   const woke = useRef(false);
 
@@ -47,34 +61,49 @@ export default function DashboardError({
     if (attempt >= MAX_AUTO_RETRIES) return;
     const timer = window.setTimeout(() => {
       setAttempt((n) => n + 1);
-      reset();
+      retry();
     }, RETRY_MS);
     return () => window.clearTimeout(timer);
-  }, [attempt, reset]);
+  }, [attempt, retry]);
 
   const retrying = attempt < MAX_AUTO_RETRIES;
+  const digest = digestOf(error);
 
   return (
-    <div className="mx-auto flex max-w-md flex-col items-start gap-4 py-16" role="alert">
-      <h1 className="text-xl font-semibold">
-        {retrying ? "Waking the platform…" : "This page could not load"}
-      </h1>
-      <p className="text-sm text-muted-foreground">
-        {retrying
-          ? "The services were idle and are starting up. This page will load by itself in about a minute."
-          : "Something behind this screen did not answer. Your data is unaffected - nothing was written. Try again, and if it keeps happening the reference below identifies the request in our logs."}
-      </p>
-      {error.digest === undefined ? null : (
-        <p className="font-mono text-xs text-muted-foreground">Reference: {error.digest}</p>
-      )}
-      <Button
-        onClick={() => {
-          setAttempt(0);
-          reset();
-        }}
-      >
-        Try again
-      </Button>
-    </div>
+    <Empty role="alert" className="min-h-[60dvh]">
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          {retrying ? <Spinner /> : <HugeiconsIcon icon={ServerCrashIcon} strokeWidth={2} />}
+        </EmptyMedia>
+        <EmptyTitle>{retrying ? "Waking the platform…" : "This page could not load"}</EmptyTitle>
+        <EmptyDescription>
+          {retrying
+            ? `The services were idle and are starting up. This page will load by itself in about a minute (attempt ${String(attempt + 1)} of ${String(MAX_AUTO_RETRIES)}).`
+            : "Something behind this screen did not answer. Your data is unaffected - nothing was written. Try again, and if it keeps happening the reference below identifies the request in our logs."}
+        </EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button
+            onClick={() => {
+              setAttempt(0);
+              retry();
+            }}
+          >
+            <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+            Try again
+          </Button>
+          <Button variant="outline" render={<Link href="/" />}>
+            <HugeiconsIcon icon={Home01Icon} strokeWidth={2} data-icon="inline-start" />
+            Home
+          </Button>
+        </div>
+        {digest === null ? null : (
+          <p className="text-muted-foreground text-xs">
+            Reference <code className="rounded-md bg-muted px-1.5 py-0.5 font-mono">{digest}</code>
+          </p>
+        )}
+      </EmptyContent>
+    </Empty>
   );
 }

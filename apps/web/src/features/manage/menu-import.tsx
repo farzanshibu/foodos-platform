@@ -10,17 +10,50 @@
  *        can act on, with the row number from their own spreadsheet.
  * HOW    Rows are parsed in the browser by menu-csv.ts and sent already shaped, rejections
  *        included, so the report covers the whole file rather than the part that parsed.
+ *        Rendered inside the Items screen's side panel and loaded with next/dynamic, so the
+ *        parser only reaches the browser when somebody opens it. The verdict is an <Alert>
+ *        above a count of what would be added, updated and refused; rejected rows sort to
+ *        the top of the report so the ones to fix are the first ones read.
  * WHERE  apps/web/src/features/manage/items-manager.tsx, services/catalog/src/menu-import.ts
  */
 "use client";
 
 import type { OutputOf } from "@foodos/contracts";
+import { Alert, AlertDescription, AlertTitle } from "@foodos/ui/alert";
 import { Badge } from "@foodos/ui/badge";
 import { Button } from "@foodos/ui/button";
-import { Card, CardContent } from "@foodos/ui/card";
+import { Card } from "@foodos/ui/card";
 import { Denial } from "@foodos/ui/denial";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@foodos/ui/field";
 import { Gate } from "@foodos/ui/gate";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@foodos/ui/table";
+import { Input } from "@foodos/ui/input";
+import { Separator } from "@foodos/ui/separator";
+import { Spinner } from "@foodos/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@foodos/ui/table";
+import { toast } from "@foodos/ui/toast";
+import {
+  Alert02Icon,
+  CheckmarkCircle02Icon,
+  Download01Icon,
+  FileImportIcon,
+  InformationCircleIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -42,49 +75,62 @@ function saveCsv(csv: string, name: string): void {
   URL.revokeObjectURL(url);
 }
 
+const dishes = (count: number) => `${String(count)} ${count === 1 ? "dish" : "dishes"}`;
+
 function OutcomeBadge({ outcome }: { outcome: ReportRow["outcome"] }) {
-  if (outcome === "create") return <Badge variant="secondary">Add</Badge>;
-  if (outcome === "update") return <Badge variant="outline">Update</Badge>;
+  if (outcome === "create") return <Badge variant="success">Add</Badge>;
+  if (outcome === "update") return <Badge variant="info">Update</Badge>;
   return <Badge variant="destructive">Rejected</Badge>;
 }
 
 function ReportTable({ report }: { report: Report }) {
+  // Rejected rows first: they are the ones somebody has to go back to the spreadsheet for.
+  const rows = [...report.rows].sort(
+    (left, right) =>
+      Number(right.outcome === "reject") - Number(left.outcome === "reject") ||
+      left.rowNumber - right.rowNumber,
+  );
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead className="w-16">Row</TableHead>
-          <TableHead>Dish</TableHead>
-          <TableHead>Section</TableHead>
-          <TableHead>Price</TableHead>
-          <TableHead>What happens</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {report.rows.map((row) => (
-          <TableRow key={row.rowNumber}>
-            <TableCell className="text-muted-foreground">{row.rowNumber}</TableCell>
-            <TableCell className="font-medium text-foreground">
-              {row.name === "" ? "—" : row.name}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {row.category === "" ? "—" : row.category}
-            </TableCell>
-            <TableCell className="text-muted-foreground">
-              {row.pricePaise === null ? "—" : money(row.pricePaise)}
-            </TableCell>
-            <TableCell className="space-y-1">
-              <OutcomeBadge outcome={row.outcome} />
-              {row.reasons.map((reason) => (
-                <p key={reason} className="text-destructive text-xs">
-                  {reason}
-                </p>
-              ))}
-            </TableCell>
+    <Card className="py-0">
+      <Table>
+        <TableCaption className="sr-only">What the import would do with each row</TableCaption>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-14 pl-4">Row</TableHead>
+            <TableHead>Dish</TableHead>
+            <TableHead>Section</TableHead>
+            <TableHead>Price</TableHead>
+            <TableHead className="pr-4">What happens</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.rowNumber}>
+              <TableCell className="pl-4 text-muted-foreground tabular-nums">
+                {row.rowNumber}
+              </TableCell>
+              <TableCell className="font-medium">{row.name === "" ? "-" : row.name}</TableCell>
+              <TableCell className="text-muted-foreground">
+                {row.category === "" ? "-" : row.category}
+              </TableCell>
+              <TableCell className="text-muted-foreground tabular-nums">
+                {row.pricePaise === null ? "-" : money(row.pricePaise)}
+              </TableCell>
+              <TableCell className="whitespace-normal pr-4">
+                <div className="flex flex-col items-start gap-1">
+                  <OutcomeBadge outcome={row.outcome} />
+                  {row.reasons.map((reason) => (
+                    <p key={reason} className="text-destructive text-xs">
+                      {reason}
+                    </p>
+                  ))}
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Card>
   );
 }
 
@@ -92,24 +138,36 @@ function ReportTable({ report }: { report: Report }) {
 function Verdict({ report, imported }: { report: Report; imported: number | null }) {
   if (imported !== null) {
     return (
-      <p className="text-foreground text-sm" role="status">
-        Imported {imported} {imported === 1 ? "dish" : "dishes"}. They are on the menu now.
-      </p>
+      <Alert variant="success">
+        <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} />
+        <AlertTitle>Imported {dishes(imported)}</AlertTitle>
+        <AlertDescription>They are on the menu now.</AlertDescription>
+      </Alert>
     );
   }
   if (report.rejectCount > 0) {
     return (
-      <p className="text-destructive text-sm" role="alert">
-        {report.rejectCount} of {report.rows.length}{" "}
-        {report.rows.length === 1 ? "row needs" : "rows need"} fixing. Nothing is imported until
-        every row is right — correct them in your spreadsheet and pick the file again.
-      </p>
+      <Alert variant="destructive">
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+        <AlertTitle>
+          {report.rejectCount} of {report.rows.length}{" "}
+          {report.rows.length === 1 ? "row needs" : "rows need"} fixing
+        </AlertTitle>
+        <AlertDescription>
+          Nothing is imported until every row is right. Correct them in your spreadsheet and pick
+          the file again.
+        </AlertDescription>
+      </Alert>
     );
   }
   return (
-    <p className="text-muted-foreground text-sm">
-      {report.createCount} to add, {report.updateCount} to update. Nothing has changed yet.
-    </p>
+    <Alert variant="info">
+      <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2} />
+      <AlertTitle>Every row checks out</AlertTitle>
+      <AlertDescription>
+        {report.createCount} to add, {report.updateCount} to update. Nothing has changed yet.
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -136,6 +194,7 @@ export function MenuImport({ menuId, onImported }: { menuId: string; onImported:
         // than claiming an import of nothing.
         if (result.report !== null && result.report.rejectCount > 0) return;
         setImported(result.changed);
+        toast.success(`Imported ${dishes(result.changed)}`);
         onImported();
       },
     }),
@@ -177,74 +236,104 @@ export function MenuImport({ menuId, onImported }: { menuId: string; onImported:
     });
   };
 
+  const total = report === null ? 0 : report.createCount + report.updateCount;
+
   return (
     <Gate resource="menuItem" operation="manage">
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="min-w-60 flex-1 space-y-1">
-              <p className="font-medium text-foreground text-sm">
-                Import a menu from a spreadsheet
-              </p>
-              <p className="text-muted-foreground text-xs">
-                Save your sheet as CSV. Every row is checked before anything is written, and a file
-                with one bad row imports nothing.
-              </p>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={download.isPending || menuId === ""}
-              onClick={() => {
-                download.mutate({ action: "export", menuId });
-              }}
-            >
-              Export this menu
-            </Button>
-          </div>
+      <div className="flex flex-col gap-6">
+        <FieldGroup>
+          <FieldSet>
+            <FieldLegend>Export</FieldLegend>
+            <Field orientation="horizontal">
+              <FieldDescription>
+                Download this menu as a CSV - the same columns the import reads, so it doubles as
+                the template.
+              </FieldDescription>
+              <Button
+                variant="outline"
+                className="shrink-0"
+                disabled={download.isPending || menuId === ""}
+                onClick={() => {
+                  download.mutate({ action: "export", menuId });
+                }}
+              >
+                {download.isPending ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                Export CSV
+              </Button>
+            </Field>
+          </FieldSet>
+          <Separator />
+          <FieldSet>
+            <FieldLegend>Import</FieldLegend>
+            <Field data-invalid={problem !== null}>
+              <FieldLabel htmlFor="menu-csv-file">Spreadsheet saved as CSV</FieldLabel>
+              <Input
+                id="menu-csv-file"
+                type="file"
+                accept=".csv,text/csv"
+                aria-invalid={problem !== null}
+                disabled={check.isPending || apply.isPending || menuId === ""}
+                onChange={onPick}
+              />
+              <FieldDescription>
+                Every row is checked before anything is written, and a file with one bad row imports
+                nothing.
+              </FieldDescription>
+            </Field>
+          </FieldSet>
+        </FieldGroup>
 
-          <input
-            type="file"
-            accept=".csv,text/csv"
-            aria-label="Menu CSV file"
-            disabled={check.isPending || apply.isPending || menuId === ""}
-            onChange={onPick}
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-foreground text-sm file:mr-3 file:rounded file:border-0 file:bg-secondary file:px-3 file:py-1 file:text-secondary-foreground file:text-sm"
-          />
+        {problem === null ? null : (
+          <Alert variant="destructive">
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+            <AlertTitle>This file can't be read</AlertTitle>
+            <AlertDescription>{problem}</AlertDescription>
+          </Alert>
+        )}
+        {check.error === null ? null : <Denial error={check.error} resource="menuItem" />}
+        {apply.error === null ? null : <Denial error={apply.error} resource="menuItem" />}
+        {download.error === null ? null : <Denial error={download.error} resource="menuItem" />}
+        {check.isPending ? (
+          <p className="flex items-center gap-2 text-muted-foreground text-sm" role="status">
+            <Spinner />
+            Checking every row…
+          </p>
+        ) : null}
 
-          {problem === null ? null : (
-            <p className="text-destructive text-sm" role="alert">
-              {problem}
-            </p>
-          )}
-          {check.error === null ? null : <Denial error={check.error} resource="menuItem" />}
-          {apply.error === null ? null : <Denial error={apply.error} resource="menuItem" />}
-          {download.error === null ? null : <Denial error={download.error} resource="menuItem" />}
-          {check.isPending ? (
-            <p className="text-muted-foreground text-sm">Checking every row…</p>
-          ) : null}
-
-          {report === null ? null : (
-            <div className="space-y-3">
-              <Verdict report={report} imported={imported} />
-              <div className="rounded-md border border-border">
-                <ReportTable report={report} />
-              </div>
-              {imported !== null || file === null ? null : (
-                <Button
-                  disabled={apply.isPending || report.rejectCount > 0}
-                  onClick={() => {
-                    apply.mutate(send(file, false));
-                  }}
-                >
-                  Import {report.createCount + report.updateCount}{" "}
-                  {report.createCount + report.updateCount === 1 ? "dish" : "dishes"}
-                </Button>
+        {report === null ? null : (
+          <div className="flex flex-col gap-4">
+            <Verdict report={report} imported={imported} />
+            <div className="flex flex-wrap gap-2">
+              <Badge variant="success">{report.createCount} to add</Badge>
+              <Badge variant="info">{report.updateCount} to update</Badge>
+              {report.rejectCount === 0 ? null : (
+                <Badge variant="destructive">{report.rejectCount} rejected</Badge>
               )}
             </div>
-          )}
-        </CardContent>
-      </Card>
+            <ReportTable report={report} />
+            {imported !== null || file === null ? null : (
+              <Button
+                className="self-start"
+                disabled={apply.isPending || report.rejectCount > 0 || total === 0}
+                onClick={() => {
+                  apply.mutate(send(file, false));
+                }}
+              >
+                {apply.isPending ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={FileImportIcon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                Import {dishes(total)}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
     </Gate>
   );
 }

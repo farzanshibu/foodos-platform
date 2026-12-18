@@ -124,17 +124,11 @@ export const restaurantHandlers = [
       ...set(input.id, "id"),
       ...set(input.slug, "slug"),
     });
-    const items = await Promise.all(
-      page.items.map(async (row) =>
-        toRestaurantDto(
-          row,
-          await restaurantService.branchCount({
-            organizationId: ctx.orgId,
-            restaurantId: row.id,
-          }),
-        ),
-      ),
-    );
+    const counts = await restaurantService.branchCounts({
+      organizationId: ctx.orgId,
+      restaurantIds: page.items.map((row) => row.id),
+    });
+    const items = page.items.map((row) => toRestaurantDto(row, counts.get(row.id) ?? 0));
     return { items, nextCursor: page.nextCursor };
   }),
 
@@ -304,7 +298,7 @@ export const branchHandlers = [
       throw new ServiceError("INVALID_INPUT", "Give each of the seven days exactly once.");
     }
 
-    await branchService.replaceHours({
+    const written = await branchService.setWeek({
       organizationId: ctx.orgId,
       branchId: input.id,
       rows: input.hours.map((entry) => ({
@@ -316,16 +310,9 @@ export const branchHandlers = [
         closesAt: entry.closesAt,
         isClosed: entry.isClosed,
       })),
+      ...(input.isLive === undefined ? {} : { isLive: input.isLive }),
     });
-
-    const updated =
-      input.isLive === undefined
-        ? existing
-        : ((await branchService.update({
-            organizationId: ctx.orgId,
-            id: input.id,
-            patch: { isLive: input.isLive },
-          })) ?? existing);
+    const updated = written ?? existing;
 
     const hours = await branchService.hoursFor({
       organizationId: ctx.orgId,

@@ -1,0 +1,1 @@
+ALTER TABLE "ins_order_fact" ADD COLUMN "tip_paise" bigint DEFAULT 0 NOT NULL;

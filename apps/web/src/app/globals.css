@@ -1,41 +1,57 @@
+@layer ui-sdk;
+
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
 /**
- * Tailwind v4 scans the importing project and stops. @foodos/ui lives outside it, so
- * every utility written in Button, Card, Table and the rest generated no CSS at all - the
- * components had classes and the stylesheet had no rules for them, which is why padding,
- * height and shadows silently did nothing on shared primitives. Naming the package here is
- * what makes the design system's own classes real.
+ * Tailwind v4 scans the importing project and stops. @foodos/ui lives outside it, so naming
+ * the package here is what makes the design system's own classes real.
  */
 @source "../../../../packages/ui/src";
 
 /**
- * SOT: design-tokens, theme, shadcn-tokens, dim-mode, dark-mode, elevation, type-scale
- * WHAT   The token contract for the whole platform. Never hardcode a colour, a radius or a
- *        shadow in a component; change a token here and every surface follows.
- *
- * WHY these colours. The people using this hardest are a manager on a laptop in a bright
- * back office, staff glancing at a phone under kitchen strip lighting, and a guest reading a
- * menu at a dim table. So: warm-tinted neutrals rather than the cold blue-greys every admin
- * template ships with, and one deep evergreen accent that reads as "confirmed" on a pass and
- * never competes with food photography. Restrained by policy - the accent carries primary
- * actions, current selection and focus, nothing decorative.
- *
- * WHY three themes. Full dark is too much contrast to glance at across a room; full light is
- * a torch in somebody's face at a table. Dim sits between them and is what people leave on.
- *
- * HOW  `:root` is light. `[data-theme]` on <html> wins when somebody has chosen; with no
- *      choice, `prefers-color-scheme` decides. Every theme redefines the same token set, so
- *      no component ever needs to know which one is on.
- * WHERE apps/web/src/features/table/theme.tsx, packages/ui/src/components/ui/*
+ * SOT: design-tokens, theme, shadcn-tokens, dim-mode, dark-mode, type-scale, motion-tokens
+ * WHAT   The token contract for the whole platform: shadcn preset b5LCkvXCy (style rhea, zinc
+ *        base, sky theme, Inter) plus the four tokens the product adds - surface, success,
+ *        warning, info. Never hardcode a colour, a radius or a shadow in a component.
+ * WHY    Three themes, because staff read a pass in a bright kitchen and guests read a menu
+ *        at a candlelit table. Full dark is too much contrast to glance at; dim sits between.
+ * HOW    `:root` is light. `[data-theme]` on <html> wins when somebody has chosen; with no
+ *        choice, `prefers-color-scheme` decides. `dark:` follows the same rule, so a
+ *        component's dark styles apply in dim and dark alike.
+ * WHERE  apps/web/src/features/table/theme.tsx, packages/ui/src/components/ui/*,
+ *        packages/ui/components.json
  */
+@custom-variant dark {
+  &:where([data-theme="dark"] *, [data-theme="dim"] *) {
+    @slot;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme]) *) {
+      @slot;
+    }
+  }
+}
+
 @theme inline {
+  /* Inter for Latin; the Noto faces only ever answer for the Indic scripts the diner app
+     speaks - see the font comment in app/layout.tsx. */
+  --font-sans:
+    var(--font-inter), var(--font-devanagari), var(--font-malayalam), var(--font-tamil),
+    ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-surface: var(--surface);
   --color-surface-foreground: var(--surface-foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
@@ -56,79 +72,45 @@
   --color-border-strong: var(--border-strong);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
 
-  /* One radius family. Controls sit at md, containers at lg, pills at full. */
-  --radius-sm: 0.375rem;
-  --radius-md: 0.5rem;
-  --radius-lg: 0.75rem;
-  --radius-xl: 1rem;
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
 
-  /* Elevation is a token, not an ad-hoc shadow utility. Warm and shallow: this is paper on a
-     desk, not a card floating in space. */
-  --shadow-xs: var(--elevation-xs);
-  --shadow-sm: var(--elevation-sm);
-  --shadow-md: var(--elevation-md);
-  --shadow-lg: var(--elevation-lg);
-
-  /* 1.2 ratio. Product UI has many type elements; a wider ratio turns into noise. */
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
-  --text-xs: 0.75rem;
-  --text-xs--line-height: 1.125rem;
-  --text-sm: 0.8125rem;
-  --text-sm--line-height: 1.25rem;
-  --text-base: 0.9375rem;
-  --text-base--line-height: 1.5rem;
-  --text-lg: 1.0625rem;
-  --text-lg--line-height: 1.625rem;
-  --text-xl: 1.25rem;
-  --text-xl--line-height: 1.75rem;
-  --text-2xl: 1.5rem;
-  --text-2xl--line-height: 2rem;
-  --text-3xl: 1.875rem;
-  --text-3xl--line-height: 2.25rem;
-
-  --font-sans: var(--font-ui);
-  --font-mono: var(--font-numeric);
 
   /**
-   * Motion tokens. The browser's built-in `ease-out` is too weak to read as deliberate, so
-   * UI uses these three and nothing else. `ease-in` is deliberately absent: it starts slow,
-   * which delays the exact moment the user is watching.
-   *
-   * --ease-out    entering and exiting
-   * --ease-in-out moving or morphing something already on screen
-   * --ease-drawer the iOS sheet curve, for the bottom sheet only
+   * Motion. `ease-in` is deliberately absent: it starts slow, which delays the exact moment
+   * the user is watching. Everything the user triggers stays under 300ms.
    */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-
-  /**
-   * Durations. Everything the user triggers stays under 300ms: a 180ms dropdown feels more
-   * responsive than a 400ms one, and this product's screens are worked, not admired.
-   */
   --duration-press: 120ms;
   --duration-hover: 150ms;
   --duration-popover: 200ms;
   --duration-sheet: 280ms;
 
-  /**
-   * The three entrances the app has. Transform and opacity only, all ease-out, and each
-   * starts from something rather than nothing - `scale(0)`, or sliding in from off-screen
-   * with no anchor, is how motion reads as a cartoon instead of an interface.
-   *
-   * Keyframes rather than transitions because each plays once on an element that did not
-   * exist a frame ago. Anything a user can fire twice in a second - a hover, a toggle, a
-   * toast - stays a transition, which retargets from wherever it currently is instead of
-   * restarting from zero.
-   *
-   * Declared as `--animate-*` here rather than as a bare `@keyframes` in a layer: Tailwind
-   * v4 only emits keyframes it can see a utility for, and a hand-written block outside the
-   * theme is dropped, which silently resolves the animation to `none`.
-   */
+  /* Declared here, not as bare @keyframes: Tailwind v4 drops keyframes it sees no utility for. */
   --animate-enter: enter-fade var(--duration-popover) var(--ease-out) both;
-  --animate-sheet: enter-sheet var(--duration-sheet) var(--ease-drawer) both;
   --animate-backdrop: enter-backdrop var(--duration-popover) var(--ease-out) both;
 
   @keyframes enter-fade {
@@ -138,60 +120,59 @@
     }
   }
 
-  @keyframes enter-sheet {
-    from {
-      transform: translateY(100%);
-    }
-  }
-
   @keyframes enter-backdrop {
     from {
       opacity: 0;
     }
   }
 
-  /* Tailwind's own default curve and duration, so a bare `transition-colors` is already
-     the platform's hover timing rather than the framework's. */
   --default-transition-duration: var(--duration-hover);
 }
 
 :root {
-  --font-ui:
-    ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
-  --font-numeric: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  --radius: 0.625rem;
 
-  /* Light: paper. Background sits a shade below the card so panels lift without a shadow. */
-  --background: oklch(96.8% 0.002 262);
-  --foreground: oklch(24% 0.007 262);
-  --surface: oklch(96.6% 0.005 262);
-  --surface-foreground: oklch(24% 0.007 262);
-  --card: oklch(100% 0 0);
-  --card-foreground: oklch(24% 0.007 262);
-  --primary: oklch(54.8% 0.207 262);
-  --primary-foreground: oklch(99% 0.003 262);
-  --secondary: oklch(95% 0.006 262);
-  --secondary-foreground: oklch(30% 0.007 262);
-  --muted: oklch(95.5% 0.005 262);
-  --muted-foreground: oklch(50% 0.007 262);
-  --accent: oklch(94.5% 0.03 262);
-  --accent-foreground: oklch(40% 0.14 262);
-  --destructive: oklch(52% 0.16 27);
-  --destructive-foreground: oklch(99% 0.004 27);
-  --success: oklch(52% 0.1 155);
-  --success-foreground: oklch(99% 0.003 155);
-  --warning: oklch(62% 0.12 75);
-  --warning-foreground: oklch(22% 0.03 75);
-  --info: oklch(52% 0.09 245);
-  --info-foreground: oklch(99% 0.003 245);
-  --border: oklch(90.5% 0.006 262);
-  --border-strong: oklch(84% 0.007 262);
-  --input: oklch(88% 0.007 262);
-  --ring: oklch(54.8% 0.207 262);
-
-  --elevation-xs: 0 1px 2px oklch(24% 0.007 262 / 0.06);
-  --elevation-sm: 0 1px 2px oklch(24% 0.007 262 / 0.06), 0 1px 3px oklch(24% 0.007 262 / 0.04);
-  --elevation-md: 0 2px 4px oklch(24% 0.007 262 / 0.05), 0 6px 16px oklch(24% 0.007 262 / 0.07);
-  --elevation-lg: 0 4px 8px oklch(24% 0.007 262 / 0.06), 0 16px 40px oklch(24% 0.007 262 / 0.12);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.141 0.005 285.823);
+  --surface: oklch(0.985 0 0);
+  --surface-foreground: oklch(0.141 0.005 285.823);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.141 0.005 285.823);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.141 0.005 285.823);
+  --primary: oklch(0.5 0.134 242.749);
+  --primary-foreground: oklch(0.977 0.013 236.62);
+  --secondary: oklch(0.967 0.001 286.375);
+  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.967 0.001 286.375);
+  --muted-foreground: oklch(0.552 0.016 285.938);
+  --accent: oklch(0.967 0.001 286.375);
+  --accent-foreground: oklch(0.21 0.006 285.885);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --success: oklch(0.527 0.137 150.069);
+  --success-foreground: oklch(0.982 0.018 155.826);
+  --warning: oklch(0.666 0.179 58.318);
+  --warning-foreground: oklch(0.279 0.077 45.635);
+  --info: oklch(0.5 0.134 242.749);
+  --info-foreground: oklch(0.977 0.013 236.62);
+  --border: oklch(0.92 0.004 286.32);
+  --border-strong: oklch(0.871 0.006 286.286);
+  --input: oklch(0.92 0.004 286.32);
+  --ring: oklch(0.705 0.015 286.067);
+  --chart-1: oklch(0.828 0.111 230.318);
+  --chart-2: oklch(0.685 0.169 237.323);
+  --chart-3: oklch(0.588 0.158 241.966);
+  --chart-4: oklch(0.5 0.134 242.749);
+  --chart-5: oklch(0.443 0.11 240.79);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.141 0.005 285.823);
+  --sidebar-primary: oklch(0.588 0.158 241.966);
+  --sidebar-primary-foreground: oklch(0.977 0.013 236.62);
+  --sidebar-accent: oklch(0.967 0.001 286.375);
+  --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
+  --sidebar-border: oklch(0.92 0.004 286.32);
+  --sidebar-ring: oklch(0.705 0.015 286.067);
 }
 
 /**
@@ -199,168 +180,161 @@
  * attribute. Two hand-maintained copies of the same palette is how a token drifts.
  */
 @layer base {
-  :root:not([data-theme="light"]):not([data-theme="dim"]) {
+  :root:not([data-theme]) {
     @media (prefers-color-scheme: dark) {
-      --background: oklch(17.8% 0.005 262);
-      --foreground: oklch(95% 0.005 262);
-      --surface: oklch(21.6% 0.006 262);
-      --surface-foreground: oklch(95% 0.005 262);
-      --card: oklch(21.6% 0.006 262);
-      --card-foreground: oklch(95% 0.005 262);
-      --primary: oklch(66.4% 0.181 258);
-      --primary-foreground: oklch(14% 0.03 258);
-      --secondary: oklch(27% 0.007 262);
-      --secondary-foreground: oklch(95% 0.005 262);
-      --muted: oklch(27% 0.007 262);
-      --muted-foreground: oklch(72% 0.007 262);
-      --accent: oklch(30% 0.05 262);
-      --accent-foreground: oklch(86% 0.06 258);
-      --destructive: oklch(64% 0.16 27);
-      --destructive-foreground: oklch(17% 0.02 27);
-      --success: oklch(70% 0.11 155);
-      --success-foreground: oklch(18% 0.02 155);
-      --warning: oklch(78% 0.11 75);
-      --warning-foreground: oklch(20% 0.03 75);
-      --info: oklch(70% 0.1 245);
-      --info-foreground: oklch(18% 0.02 245);
-      --border: oklch(30% 0.007 262);
-      --border-strong: oklch(38% 0.007 262);
-      --input: oklch(34% 0.007 262);
-      --ring: oklch(66.4% 0.181 258);
-
-      --elevation-xs: 0 1px 2px oklch(0% 0 0 / 0.4);
-      --elevation-sm: 0 1px 3px oklch(0% 0 0 / 0.45);
-      --elevation-md: 0 6px 16px oklch(0% 0 0 / 0.5);
-      --elevation-lg: 0 16px 40px oklch(0% 0 0 / 0.55);
+      --background: oklch(0.141 0.005 285.823);
+      --foreground: oklch(0.985 0 0);
+      --surface: oklch(0.181 0.005 285.823);
+      --surface-foreground: oklch(0.985 0 0);
+      --card: oklch(0.21 0.006 285.885);
+      --card-foreground: oklch(0.985 0 0);
+      --popover: oklch(0.21 0.006 285.885);
+      --popover-foreground: oklch(0.985 0 0);
+      --primary: oklch(0.443 0.11 240.79);
+      --primary-foreground: oklch(0.977 0.013 236.62);
+      --secondary: oklch(0.274 0.006 286.033);
+      --secondary-foreground: oklch(0.985 0 0);
+      --muted: oklch(0.274 0.006 286.033);
+      --muted-foreground: oklch(0.705 0.015 286.067);
+      --accent: oklch(0.274 0.006 286.033);
+      --accent-foreground: oklch(0.985 0 0);
+      --destructive: oklch(0.704 0.191 22.216);
+      --destructive-foreground: oklch(0.141 0.005 285.823);
+      --success: oklch(0.723 0.192 149.579);
+      --success-foreground: oklch(0.266 0.065 152.934);
+      --warning: oklch(0.769 0.165 70.08);
+      --warning-foreground: oklch(0.279 0.077 45.635);
+      --info: oklch(0.685 0.169 237.323);
+      --info-foreground: oklch(0.293 0.066 243.157);
+      --border: oklch(1 0 0 / 10%);
+      --border-strong: oklch(1 0 0 / 18%);
+      --input: oklch(1 0 0 / 15%);
+      --ring: oklch(0.552 0.016 285.938);
+      --sidebar: oklch(0.21 0.006 285.885);
+      --sidebar-foreground: oklch(0.985 0 0);
+      --sidebar-primary: oklch(0.685 0.169 237.323);
+      --sidebar-primary-foreground: oklch(0.293 0.066 243.157);
+      --sidebar-accent: oklch(0.274 0.006 286.033);
+      --sidebar-accent-foreground: oklch(0.985 0 0);
+      --sidebar-border: oklch(1 0 0 / 10%);
+      --sidebar-ring: oklch(0.552 0.016 285.938);
     }
   }
 }
 
 :root[data-theme="dark"] {
-  --background: oklch(17.8% 0.005 262);
-  --foreground: oklch(95% 0.005 262);
-  --surface: oklch(21.6% 0.006 262);
-  --surface-foreground: oklch(95% 0.005 262);
-  --card: oklch(21.6% 0.006 262);
-  --card-foreground: oklch(95% 0.005 262);
-  --primary: oklch(66.4% 0.181 258);
-  --primary-foreground: oklch(14% 0.03 258);
-  --secondary: oklch(27% 0.007 262);
-  --secondary-foreground: oklch(95% 0.005 262);
-  --muted: oklch(27% 0.007 262);
-  --muted-foreground: oklch(72% 0.007 262);
-  --accent: oklch(30% 0.05 262);
-  --accent-foreground: oklch(86% 0.06 258);
-  --destructive: oklch(64% 0.16 27);
-  --destructive-foreground: oklch(17% 0.02 27);
-  --success: oklch(70% 0.11 155);
-  --success-foreground: oklch(18% 0.02 155);
-  --warning: oklch(78% 0.11 75);
-  --warning-foreground: oklch(20% 0.03 75);
-  --info: oklch(70% 0.1 245);
-  --info-foreground: oklch(18% 0.02 245);
-  --border: oklch(30% 0.007 262);
-  --border-strong: oklch(38% 0.007 262);
-  --input: oklch(34% 0.007 262);
-  --ring: oklch(66.4% 0.181 258);
-
-  --elevation-xs: 0 1px 2px oklch(0% 0 0 / 0.4);
-  --elevation-sm: 0 1px 3px oklch(0% 0 0 / 0.45);
-  --elevation-md: 0 6px 16px oklch(0% 0 0 / 0.5);
-  --elevation-lg: 0 16px 40px oklch(0% 0 0 / 0.55);
+  --background: oklch(0.141 0.005 285.823);
+  --foreground: oklch(0.985 0 0);
+  --surface: oklch(0.181 0.005 285.823);
+  --surface-foreground: oklch(0.985 0 0);
+  --card: oklch(0.21 0.006 285.885);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.21 0.006 285.885);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.443 0.11 240.79);
+  --primary-foreground: oklch(0.977 0.013 236.62);
+  --secondary: oklch(0.274 0.006 286.033);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.274 0.006 286.033);
+  --muted-foreground: oklch(0.705 0.015 286.067);
+  --accent: oklch(0.274 0.006 286.033);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.141 0.005 285.823);
+  --success: oklch(0.723 0.192 149.579);
+  --success-foreground: oklch(0.266 0.065 152.934);
+  --warning: oklch(0.769 0.165 70.08);
+  --warning-foreground: oklch(0.279 0.077 45.635);
+  --info: oklch(0.685 0.169 237.323);
+  --info-foreground: oklch(0.293 0.066 243.157);
+  --border: oklch(1 0 0 / 10%);
+  --border-strong: oklch(1 0 0 / 18%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.552 0.016 285.938);
+  --sidebar: oklch(0.21 0.006 285.885);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.685 0.169 237.323);
+  --sidebar-primary-foreground: oklch(0.293 0.066 243.157);
+  --sidebar-accent: oklch(0.274 0.006 286.033);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.552 0.016 285.938);
 }
 
 /**
- * Dim. A lifted background, a gentler foreground, and a border that is visible without being
- * a line of light. This is what a phone at a dinner table and a tablet on a pass both want
- * after dark. Contrast still clears 4.5:1 for body text and 3:1 for the borders that carry
- * meaning; softer is not an excuse for unreadable.
+ * Dim. A lifted zinc background, a gentler foreground, and a border that is visible without
+ * being a line of light. Body text still clears 4.5:1, meaningful borders 3:1.
  */
 :root[data-theme="dim"] {
-  --background: oklch(27% 0.007 262);
-  --foreground: oklch(92% 0.006 262);
-  --surface: oklch(30% 0.007 262);
-  --surface-foreground: oklch(92% 0.006 262);
-  --card: oklch(31.5% 0.007 262);
-  --card-foreground: oklch(92% 0.006 262);
-  --primary: oklch(70% 0.17 258);
-  --primary-foreground: oklch(16% 0.03 258);
-  --secondary: oklch(35% 0.007 262);
-  --secondary-foreground: oklch(92% 0.006 262);
-  --muted: oklch(35% 0.007 262);
-  --muted-foreground: oklch(76% 0.007 262);
-  --accent: oklch(36% 0.05 262);
-  --accent-foreground: oklch(88% 0.055 258);
-  --destructive: oklch(68% 0.15 27);
-  --destructive-foreground: oklch(24% 0.02 27);
-  --success: oklch(74% 0.1 155);
-  --success-foreground: oklch(24% 0.02 155);
-  --warning: oklch(80% 0.1 75);
-  --warning-foreground: oklch(25% 0.03 75);
-  --info: oklch(74% 0.09 245);
-  --info-foreground: oklch(24% 0.02 245);
-  --border: oklch(39% 0.007 262);
-  --border-strong: oklch(46% 0.007 262);
-  --input: oklch(42% 0.007 262);
-  --ring: oklch(70% 0.17 258);
-
-  --elevation-xs: 0 1px 2px oklch(0% 0 0 / 0.3);
-  --elevation-sm: 0 1px 3px oklch(0% 0 0 / 0.35);
-  --elevation-md: 0 6px 16px oklch(0% 0 0 / 0.4);
-  --elevation-lg: 0 16px 40px oklch(0% 0 0 / 0.45);
-}
-
-:root[data-theme="light"] {
-  --background: oklch(96.8% 0.002 262);
-  --foreground: oklch(24% 0.007 262);
-  --surface: oklch(96.6% 0.005 262);
-  --surface-foreground: oklch(24% 0.007 262);
-  --card: oklch(100% 0 0);
-  --card-foreground: oklch(24% 0.007 262);
-  --primary: oklch(54.8% 0.207 262);
-  --primary-foreground: oklch(99% 0.003 262);
-  --secondary: oklch(95% 0.006 262);
-  --secondary-foreground: oklch(30% 0.007 262);
-  --muted: oklch(95.5% 0.005 262);
-  --muted-foreground: oklch(50% 0.007 262);
-  --accent: oklch(94.5% 0.03 262);
-  --accent-foreground: oklch(40% 0.14 262);
-  --destructive: oklch(52% 0.16 27);
-  --destructive-foreground: oklch(99% 0.004 27);
-  --success: oklch(52% 0.1 155);
-  --success-foreground: oklch(99% 0.003 155);
-  --warning: oklch(62% 0.12 75);
-  --warning-foreground: oklch(22% 0.03 75);
-  --info: oklch(52% 0.09 245);
-  --info-foreground: oklch(99% 0.003 245);
-  --border: oklch(90.5% 0.006 262);
-  --border-strong: oklch(84% 0.007 262);
-  --input: oklch(88% 0.007 262);
-  --ring: oklch(54.8% 0.207 262);
+  --background: oklch(0.244 0.006 285.885);
+  --foreground: oklch(0.94 0.002 286.32);
+  --surface: oklch(0.274 0.006 286.033);
+  --surface-foreground: oklch(0.94 0.002 286.32);
+  --card: oklch(0.29 0.006 286.033);
+  --card-foreground: oklch(0.94 0.002 286.32);
+  --popover: oklch(0.31 0.006 286.033);
+  --popover-foreground: oklch(0.94 0.002 286.32);
+  --primary: oklch(0.5 0.134 242.749);
+  --primary-foreground: oklch(0.977 0.013 236.62);
+  --secondary: oklch(0.342 0.007 286.033);
+  --secondary-foreground: oklch(0.94 0.002 286.32);
+  --muted: oklch(0.342 0.007 286.033);
+  --muted-foreground: oklch(0.76 0.012 286.067);
+  --accent: oklch(0.342 0.007 286.033);
+  --accent-foreground: oklch(0.94 0.002 286.32);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.21 0.006 285.885);
+  --success: oklch(0.723 0.192 149.579);
+  --success-foreground: oklch(0.266 0.065 152.934);
+  --warning: oklch(0.769 0.165 70.08);
+  --warning-foreground: oklch(0.279 0.077 45.635);
+  --info: oklch(0.746 0.16 232.661);
+  --info-foreground: oklch(0.293 0.066 243.157);
+  --border: oklch(1 0 0 / 13%);
+  --border-strong: oklch(1 0 0 / 22%);
+  --input: oklch(1 0 0 / 18%);
+  --ring: oklch(0.65 0.016 285.938);
+  --sidebar: oklch(0.27 0.006 286.033);
+  --sidebar-foreground: oklch(0.94 0.002 286.32);
+  --sidebar-primary: oklch(0.685 0.169 237.323);
+  --sidebar-primary-foreground: oklch(0.293 0.066 243.157);
+  --sidebar-accent: oklch(0.342 0.007 286.033);
+  --sidebar-accent-foreground: oklch(0.94 0.002 286.32);
+  --sidebar-border: oklch(1 0 0 / 13%);
+  --sidebar-ring: oklch(0.65 0.016 285.938);
 }
 
 @layer base {
   * {
-    border-color: var(--border);
+    @apply border-border outline-ring/50;
   }
 
   html {
+    @apply font-sans;
     -webkit-text-size-adjust: 100%;
+    color-scheme: light;
+  }
+
+  :root[data-theme="dark"],
+  :root[data-theme="dim"] {
+    color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      color-scheme: dark;
+    }
   }
 
   body {
-    background: var(--background);
-    color: var(--foreground);
-    font-family: var(--font-ui);
+    @apply bg-background text-foreground antialiased;
     font-synthesis-weight: none;
     text-rendering: optimizeLegibility;
-    -webkit-font-smoothing: antialiased;
   }
 
-  /* One focus treatment everywhere. A keyboard user should never have to hunt for the ring. */
-  :focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
   }
 
   /* Numbers in tables, money and counters line up by default. */
@@ -368,17 +342,11 @@
   td {
     font-variant-numeric: tabular-nums;
   }
-
-  ::selection {
-    background: var(--accent);
-    color: var(--accent-foreground);
-  }
 }
 
 /**
  * Honour the system setting rather than deciding for someone that motion is fine. Scoped to
- * the layer rather than shouted with !important, so a component that genuinely must move -
- * a progress bar carrying meaning - can still opt back in.
+ * the layer, so a component that genuinely must move can still opt back in.
  */
 @layer base {
   @media (prefers-reduced-motion: reduce) {
@@ -390,24 +358,155 @@
       transition-duration: 0.01ms;
       scroll-behavior: auto;
     }
-
-    /* The movement-free variants are declared after the utilities layer, below. */
   }
 }
 
-/**
- * Fewer and gentler, not none.
- *
- * Reduced motion asks for no movement; it does not ask to have a panel appear with no
- * warning at all, so each entrance collapses to the fade and drops the travel. This sits
- * after `@layer utilities` rather than inside `@layer base` because a later unlayered rule
- * beats any layered one - which is how the override wins without !important, and without
- * taking the override away from anything downstream with a real reason to move.
- */
+/* Reduced motion asks for no movement, not for no warning: entrances collapse to a fade. */
 @media (prefers-reduced-motion: reduce) {
   .animate-enter,
-  .animate-sheet,
   .animate-backdrop {
     animation: enter-backdrop 150ms var(--ease-out) both;
+  }
+}
+
+/* ═══ Staff screens: station mode, large text, high contrast, arrivals ═══════════════════════
+ * SOT: station-mode-css, large-text-css, high-contrast-tokens, arrival-outline
+ * WHAT   What the kitchen, requests and orders screens switch on for a device that is a
+ *        station rather than somebody's laptop: the shell hidden, bigger type, harder edges,
+ *        and a brief outline on whatever just arrived.
+ * WHY    Everything here is keyed on an attribute those screens set on <html> and remove when
+ *        they unmount, so no other page draws any differently because of this block.
+ * HOW    data-station-mode hides the sidebar, the top bar and the phone bar (data-shell, set by
+ *        the shell) and scales the root size, so every rem in the kit grows with it.
+ *        data-text-size="large" and data-contrast="high" are the Display options. High contrast
+ *        overrides tokens only - strong borders and ring, secondary text close to the
+ *        foreground - once per theme, so no component has to know it exists.
+ * WHERE  apps/web/src/features/station/use-station-mode.ts, use-display-options.ts,
+ *        use-arrival-alert.ts
+ */
+
+:root[data-station-mode] [data-slot="sidebar"],
+:root[data-station-mode] [data-shell="topbar"],
+:root[data-station-mode] [data-shell="mobile-nav"] {
+  display: none;
+}
+
+/* Room under the last card for the floating Exit button. */
+:root[data-station-mode] [data-slot="sidebar-inset"] {
+  padding-bottom: 5.5rem;
+}
+
+:root[data-station-mode] {
+  font-size: 112.5%;
+}
+
+:root[data-text-size="large"] {
+  font-size: 118.75%;
+}
+
+:root[data-station-mode][data-text-size="large"] {
+  font-size: 131.25%;
+}
+
+/* High contrast, light: chosen light, or no choice on a light system. */
+:root[data-contrast="high"]:not([data-theme="dark"], [data-theme="dim"]) {
+  --foreground: oklch(0.1 0 0);
+  --card-foreground: oklch(0.1 0 0);
+  --popover-foreground: oklch(0.1 0 0);
+  --surface-foreground: oklch(0.1 0 0);
+  --secondary-foreground: oklch(0.1 0 0);
+  --accent-foreground: oklch(0.1 0 0);
+  --muted-foreground: oklch(0.3 0.01 286);
+  --border: oklch(0.55 0.012 286);
+  --border-strong: oklch(0.4 0.012 286);
+  --input: oklch(0.55 0.012 286);
+  --ring: oklch(0.3 0.02 286);
+  --sidebar-border: oklch(0.55 0.012 286);
+  --sidebar-ring: oklch(0.3 0.02 286);
+}
+
+/* High contrast, dark: chosen dark, or no choice on a dark system. */
+:root[data-contrast="high"][data-theme="dark"] {
+  --foreground: oklch(1 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --surface-foreground: oklch(1 0 0);
+  --secondary-foreground: oklch(1 0 0);
+  --accent-foreground: oklch(1 0 0);
+  --muted-foreground: oklch(0.88 0.008 286);
+  --border: oklch(1 0 0 / 42%);
+  --border-strong: oklch(1 0 0 / 62%);
+  --input: oklch(1 0 0 / 45%);
+  --ring: oklch(0.92 0.01 286);
+  --sidebar-border: oklch(1 0 0 / 42%);
+  --sidebar-ring: oklch(0.92 0.01 286);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-contrast="high"]:not([data-theme]) {
+    --foreground: oklch(1 0 0);
+    --card-foreground: oklch(1 0 0);
+    --popover-foreground: oklch(1 0 0);
+    --surface-foreground: oklch(1 0 0);
+    --secondary-foreground: oklch(1 0 0);
+    --accent-foreground: oklch(1 0 0);
+    --muted-foreground: oklch(0.88 0.008 286);
+    --border: oklch(1 0 0 / 42%);
+    --border-strong: oklch(1 0 0 / 62%);
+    --input: oklch(1 0 0 / 45%);
+    --ring: oklch(0.92 0.01 286);
+    --sidebar-border: oklch(1 0 0 / 42%);
+    --sidebar-ring: oklch(0.92 0.01 286);
+  }
+}
+
+/* High contrast, dim: the lifted background keeps its calm; the edges and text do not. */
+:root[data-contrast="high"][data-theme="dim"] {
+  --foreground: oklch(0.99 0 0);
+  --card-foreground: oklch(0.99 0 0);
+  --popover-foreground: oklch(0.99 0 0);
+  --surface-foreground: oklch(0.99 0 0);
+  --secondary-foreground: oklch(0.99 0 0);
+  --accent-foreground: oklch(0.99 0 0);
+  --muted-foreground: oklch(0.88 0.006 286);
+  --border: oklch(1 0 0 / 45%);
+  --border-strong: oklch(1 0 0 / 64%);
+  --input: oklch(1 0 0 / 48%);
+  --ring: oklch(0.9 0.01 286);
+  --sidebar-border: oklch(1 0 0 / 45%);
+  --sidebar-ring: oklch(0.9 0.01 286);
+}
+
+/* Cards draw their edge as a 5% ring the tokens cannot reach; high contrast gives them a real one. */
+:root[data-contrast="high"] [data-slot="card"] {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+/* Just arrived: an outline that fades twice, then goes. Reduced motion keeps it, still. */
+:root [data-arrived="true"] {
+  border-radius: min(var(--radius-4xl), 24px);
+  outline: 3px solid transparent;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root [data-arrived="true"] {
+    animation: station-arrival 1.6s var(--ease-out) 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root [data-arrived="true"] {
+    outline-color: var(--info);
+  }
+}
+
+@keyframes station-arrival {
+  from {
+    outline-color: var(--info);
+  }
+  to {
+    outline-color: transparent;
   }
 }

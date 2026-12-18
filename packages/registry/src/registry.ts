@@ -76,6 +76,15 @@ export const DEFAULT_PLAN = "starter" satisfies PlanKey;
  */
 export const PLATFORM_ORG_ID = "org:platform" as const;
 
+/**
+ * The page every supervisor starts on, and the one any member whose stations claim no home
+ * falls back to: today's orders, tickets, requests and floor on one screen. It is not a
+ * resource - it owns no data and reads only through operations each card is already gated on
+ * - so it has no `nav` entry to derive from, and is declared here instead of being typed as a
+ * path in the shell.
+ */
+export const OVERVIEW = { href: "/today", label: "Today" } as const;
+
 const upgradeCopy =
   (noun: string) =>
   (nextPlanLabel: string | null): string =>
@@ -787,7 +796,8 @@ export const RESOURCES = {
 
   /* ── FoodOS: floor ───────────────────────────────────────────────────────── */
   place: defineResource({
-    label: "Tables",
+    /** "Places", not "Tables": a plan-limit refusal for a cinema screen must not say tables. */
+    label: "Places",
     description: "A table on the floor plan, its seats, its state and its custom parameters.",
     owner: "floor",
     featureId: "tables",
@@ -815,6 +825,10 @@ export const RESOURCES = {
        * ones the service will skip. The meter is not fooled by that - it counts what the
        * handler actually created - and a gate that guesses high refuses a screen that would
        * have fitted, which is the direction a limit is allowed to be wrong in.
+       *
+       * Removed seats (`gaps` - a wheelchair space, a short front row) are subtracted. That is
+       * exact rather than hopeful: units are counted off the PARSED input, and the contract
+       * refuses a gap listed twice or outside the grid, so every gap left is one seat fewer.
        */
       create: op({
         minRole: "admin",
@@ -823,7 +837,9 @@ export const RESOURCES = {
         consumes: true,
         audit: true,
         timeoutMs: 5000,
-        units: (input) => distinctField(input, "rows") * numberField(input, "columns"),
+        units: (input) =>
+          distinctField(input, "rows") * numberField(input, "columns") -
+          distinctField(input, "gaps"),
       }),
       update: op({
         minRole: "admin",
@@ -1221,8 +1237,11 @@ export const RESOURCES = {
     featureId: "orders",
     operations: {
       read: op({
-        /** The projector folds the order into its fact tables. */
-        internalCallers: ["insights"],
+        /**
+         * The projector folds the order into its fact tables; crm counts a completed order
+         * towards the diner who placed it and posts their points.
+         */
+        internalCallers: ["insights", "crm"],
         minRole: "guest",
         kind: "query",
         transport: "rpc",
@@ -1266,7 +1285,13 @@ export const RESOURCES = {
     },
     limits: { starter: 500, growth: 3000, pro: 10000, enterprise: "unlimited" },
     rateLimit: { max: 120, windowSeconds: 60 },
-    nav: { href: "/manage/orders", label: "Orders", order: 10, group: "Operations" },
+    nav: {
+      href: "/manage/orders",
+      label: "Orders",
+      order: 10,
+      group: "Operations",
+      homeOf: ["till"],
+    },
     upgrade: upgradeCopy("order"),
   }),
 
@@ -1309,7 +1334,13 @@ export const RESOURCES = {
       enterprise: "unlimited",
     },
     rateLimit: { max: 240, windowSeconds: 60 },
-    nav: { href: "/manage/kitchen", label: "Kitchen", order: 11, group: "Operations" },
+    nav: {
+      href: "/manage/kitchen",
+      label: "Kitchen",
+      order: 11,
+      group: "Operations",
+      homeOf: ["kitchen"],
+    },
     upgrade: () => "The kitchen display is included on every plan.",
   }),
 
@@ -1320,6 +1351,11 @@ export const RESOURCES = {
     featureId: null,
     operations: {
       read: op({
+        /**
+         * crm reads the payment a refund event names, to find its order and how much of it
+         * went back, so the points that order earned are taken back with the money.
+         */
+        internalCallers: ["crm"],
         minRole: "guest",
         kind: "query",
         transport: "rpc",
@@ -1465,7 +1501,13 @@ export const RESOURCES = {
       enterprise: "unlimited",
     },
     rateLimit: { max: 120, windowSeconds: 60 },
-    nav: { href: "/manage/requests", label: "Requests", order: 13, group: "Operations" },
+    nav: {
+      href: "/manage/requests",
+      label: "Requests",
+      order: 13,
+      group: "Operations",
+      homeOf: ["service"],
+    },
     upgrade: () => "Service requests are included on every plan.",
   }),
 
@@ -1475,6 +1517,8 @@ export const RESOURCES = {
     description: "Diners the restaurant knows: orders, spend, favourites, segment.",
     owner: "crm",
     featureId: "crm",
+    /** The order consumer: a completed order adds to the diner's totals and earns points. */
+    consumesEvents: true,
     operations: {
       read: op({
         minRole: "member",

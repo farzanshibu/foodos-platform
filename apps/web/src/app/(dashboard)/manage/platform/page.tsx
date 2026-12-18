@@ -30,11 +30,11 @@
  *        apps/web/src/features/manage/platform-closed.tsx,
  *        services/insights/src/insights.handlers.ts
  */
+import { io } from "next/cache";
+
 import { PlatformClosed } from "@/features/manage/platform-closed";
 import { PlatformConsole } from "@/features/manage/platform-console";
 import { api } from "@/trpc/server";
-
-export const dynamic = "force-dynamic";
 
 /**
  * The refusal as it arrives at a SERVER caller. `createCallerFactory` does not run the
@@ -51,6 +51,8 @@ function refused(error: unknown): boolean {
 }
 
 async function operatorMayLook(): Promise<boolean> {
+  // The probe's window is "now", which only means something at request time.
+  await io();
   const now = new Date();
   try {
     await api.platformAdmin.view({ view: "totals", from: now, to: now });

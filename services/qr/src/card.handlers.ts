@@ -212,25 +212,7 @@ export const cardDesignHandlers = [
   handlerFor("cardDesign", "create", async ({ ctx, input }) => {
     assertQrFits(input.template, input.theme.qr.sizeMm);
 
-    /**
-     * Attaching a request type mints the authoritative code here, so the token on the card is
-     * the token the server will resolve. A client that generated its own would be printing a
-     * code that opens nothing.
-     */
-    const code =
-      input.requestTypeId == null
-        ? null
-        : await qrService.create({
-            id: crypto.randomUUID(),
-            organizationId: ctx.orgId,
-            restaurantId: "",
-            requestTypeId: input.requestTypeId,
-            type: "request",
-            token: generateToken(),
-            label: input.name,
-          });
-
-    const created = await cardService.create({
+    const design = {
       id: crypto.randomUUID(),
       organizationId: ctx.orgId,
       name: input.name,
@@ -239,8 +221,25 @@ export const cardDesignHandlers = [
       theme: input.theme,
       slots: { ...DEFAULT_SLOTS, ...(input.slots ?? {}) },
       requestTypeId: input.requestTypeId ?? null,
-      qrCodeId: code?.id ?? null,
-    });
+    };
+
+    /**
+     * Attaching a request type mints the authoritative code here, so the token on the card is
+     * the token the server will resolve. A client that generated its own would be printing a
+     * code that opens nothing. The code and the design are written in one transaction.
+     */
+    const created =
+      input.requestTypeId == null
+        ? await cardService.create({ ...design, qrCodeId: null })
+        : await cardService.createWithCode(design, {
+            id: crypto.randomUUID(),
+            organizationId: ctx.orgId,
+            restaurantId: "",
+            requestTypeId: input.requestTypeId,
+            type: "request",
+            token: generateToken(),
+            label: input.name,
+          });
     if (created === null) throw new ServiceError("INTERNAL", "The design was not created.");
     return toCardDto(ctx.orgId, created);
   }),

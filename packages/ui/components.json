@@ -1,18 +1,25 @@
 {
   "$schema": "https://ui.shadcn.com/schema.json",
-  "style": "new-york",
+  "style": "ui-sdk-rhea",
   "rsc": true,
   "tsx": true,
   "tailwind": {
     "config": "",
     "css": "../../apps/web/src/app/globals.css",
-    "baseColor": "slate",
-    "cssVariables": true
+    "baseColor": "zinc",
+    "cssVariables": true,
+    "prefix": ""
   },
+  "iconLibrary": "hugeicons",
+  "rtl": false,
   "aliases": {
     "components": "@foodos/ui/src/components",
     "utils": "@foodos/ui/src/lib/utils",
-    "ui": "@foodos/ui/src/components/ui"
+    "ui": "@foodos/ui/src/components/ui",
+    "lib": "@foodos/ui/src/lib",
+    "hooks": "@foodos/ui/src/hooks"
   },
-  "iconLibrary": "lucide"
+  "menuColor": "default",
+  "menuAccent": "subtle",
+  "registries": {}
 }

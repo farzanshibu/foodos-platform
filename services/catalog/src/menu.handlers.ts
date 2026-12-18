@@ -3,8 +3,9 @@
  * WHAT   Business rules for menus and their categories.
  * WHY    A menu is the one thing a restaurant owner edits every week, so the rules that make
  *        it safe live here rather than being remembered at each call site: exactly one default
- *        menu per restaurant, and a category that still holds items cannot be deleted out
- *        from under them.
+ *        menu per restaurant (demoted in the promoting write's own transaction, which is why
+ *        that half lives in menu.service.ts), and a category that still holds items cannot be
+ *        deleted out from under them.
  * WHERE  services/catalog/src/menu.service.ts
  */
 import "server-only";
@@ -42,31 +43,6 @@ const toCategoryDto = (row: MenuCategoryRow, itemCount: number) => ({
   createdAt: row.createdAt,
 });
 
-/**
- * "Default" is a property of the restaurant, not of the row being written: promoting one menu
- * has to demote the others, or a branch resolving its menu finds two and picks arbitrarily.
- */
-async function clearOtherDefaults(args: {
-  organizationId: string;
-  restaurantId: string;
-  keepId: string;
-}) {
-  const existing = await menuService.list({
-    organizationId: args.organizationId,
-    limit: 100,
-    cursor: null,
-    restaurantId: args.restaurantId,
-  });
-  for (const row of existing.items) {
-    if (row.id === args.keepId || !row.isDefault) continue;
-    await menuService.update({
-      organizationId: args.organizationId,
-      id: row.id,
-      patch: { isDefault: false },
-    });
-  }
-}
-
 export const menuHandlers = [
   handlerFor("menu", "read", async ({ ctx, input }) => {
     const result = await menuService.list({
@@ -80,6 +56,10 @@ export const menuHandlers = [
     return { items: result.items.map(toMenuDto), nextCursor: result.nextCursor };
   }),
 
+  /**
+   * Exactly one default per restaurant: a menu created or promoted as the default demotes its
+   * siblings inside the same transaction - see `menuService.create` / `update`.
+   */
   handlerFor("menu", "create", async ({ ctx, input }) => {
     const created = await menuService.create({
       id: crypto.randomUUID(),
@@ -92,13 +72,6 @@ export const menuHandlers = [
       ...set(input.sortOrder, "sortOrder"),
     });
     if (created === null) throw new ServiceError("INTERNAL", "The menu was not created.");
-    if (created.isDefault) {
-      await clearOtherDefaults({
-        organizationId: ctx.orgId,
-        restaurantId: created.restaurantId,
-        keepId: created.id,
-      });
-    }
     return toMenuDto(created);
   }),
 
@@ -115,13 +88,6 @@ export const menuHandlers = [
       },
     });
     if (updated === null) throw new ServiceError("NOT_FOUND", "Menu not found.");
-    if (input.isDefault === true) {
-      await clearOtherDefaults({
-        organizationId: ctx.orgId,
-        restaurantId: updated.restaurantId,
-        keepId: updated.id,
-      });
-    }
     return toMenuDto(updated);
   }),
 

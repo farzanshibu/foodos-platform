@@ -10,6 +10,11 @@
  * HOW    Re-running the same range is safe: the service inserts on the label's unique index and
  *        reports what was already there, so an operator who is unsure whether the first attempt
  *        landed can simply press it again.
+ * HOW    Rendered inside the side sheet places-manager.tsx owns, and loaded on demand
+ *        (next/dynamic): it is opened once per venue, so it does not belong in the bundle every
+ *        shift loads. The sheet owns the title and the open state; this owns the form. A block
+ *        of tables is a plain rectangle; a cinema screen, with aisles and missing seats, is
+ *        laid out in the wizard (cinema-wizard.tsx) instead.
  * NOTE   The plan check here is a MIRROR, not the gate. `useResourceDecision` is the same pure
  *        function the gateway calls, asked about the same grid, so the button greys out on the
  *        registry's numbers and the refusal is worded by the registry - but the enforcement is
@@ -18,18 +23,31 @@
  */
 "use client";
 
+import { GRID_MAX_PLACES, GRID_MAX_ROWS } from "@foodos/contracts";
 import { DEFAULT_UNITS, refusalMessage } from "@foodos/registry";
+import { Alert, AlertDescription, AlertTitle } from "@foodos/ui/alert";
 import { Button } from "@foodos/ui/button";
-import { Card, CardContent } from "@foodos/ui/card";
 import { useResourceDecision } from "@foodos/ui/feature-gate";
-import { useState } from "react";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldSet,
+} from "@foodos/ui/field";
+import { Input } from "@foodos/ui/input";
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@foodos/ui/item";
+import { Spinner } from "@foodos/ui/spinner";
+import { Alert02Icon, GridViewIcon, LockIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useId, useState } from "react";
 
-import { controlClass, Field } from "@/features/manage/inline-create";
 import type { PlaceWords } from "@/features/manage/place-words";
 
-/** Matches the contract's own ceiling: one call lays out one screen. */
-const MAX_PLACES = 400;
-const MAX_ROWS = 40;
+/** The contract's own ceilings, imported rather than copied: one call lays out one block. */
+const MAX_PLACES = GRID_MAX_PLACES;
+const MAX_ROWS = GRID_MAX_ROWS;
 
 export type GridSpec = {
   rows: readonly string[];
@@ -46,7 +64,8 @@ function indexOfRow(label: string): number | null {
   return index;
 }
 
-function labelOfRow(index: number): string {
+/** The inverse: 1 is "A", 27 is "AA". Exported for the cinema wizard's row letters. */
+export function labelOfRow(index: number): string {
   let remaining = index;
   let label = "";
   while (remaining > 0) {
@@ -64,6 +83,8 @@ function rowRange(from: string, to: string): readonly string[] {
   return Array.from({ length: end - start + 1 }, (_, offset) => labelOfRow(start + offset));
 }
 
+const positive = (value: string): boolean => (Number.parseInt(value, 10) || 0) >= 1;
+
 export function PlaceBulkCreate({
   words,
   pending,
@@ -75,7 +96,7 @@ export function PlaceBulkCreate({
   disabled: boolean;
   onCreate: (spec: GridSpec) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const id = useId();
   const [from, setFrom] = useState("A");
   const [to, setTo] = useState("J");
   const [perRow, setPerRow] = useState("20");
@@ -94,123 +115,143 @@ export function PlaceBulkCreate({
    */
   const decision = useResourceDecision("place", Math.max(total, DEFAULT_UNITS));
 
-  if (!open) {
-    return (
-      <Button
-        variant="outline"
-        onClick={() => {
-          setOpen(true);
-        }}
-      >
-        {words.bulkTitle}
-      </Button>
-    );
-  }
-
   const tooMany = total > MAX_PLACES;
   /** Null while the plan fits, and while the size refusal below is already saying enough. */
   const refusal = tooMany || decision.allowed ? null : refusalMessage("place", decision);
-  const ready = total > 0 && !tooMany && decision.allowed && !disabled;
+  const badRange = rows.length === 0;
+  const badCount = columns === 0;
+  const badCapacity = !positive(capacity);
+  const ready = total > 0 && !tooMany && decision.allowed && !disabled && !badCapacity;
+  const row = words.row.toLowerCase();
 
   return (
-    <Card>
-      <CardContent className="space-y-3 p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="font-medium text-foreground">{words.bulkTitle}</h2>
-            <p className="text-muted-foreground text-sm">{words.bulkHint}</p>
+    <form
+      className="flex flex-col gap-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!ready) return;
+        onCreate({
+          rows,
+          columns,
+          labelPrefix: prefix.trim(),
+          capacity: Math.max(1, Number.parseInt(capacity, 10) || 1),
+        });
+      }}
+    >
+      <FieldGroup>
+        <FieldSet>
+          <div className="grid grid-cols-2 gap-3">
+            <Field data-invalid={badRange}>
+              <FieldLabel htmlFor={`${id}-from`}>{words.row} from</FieldLabel>
+              <Input
+                id={`${id}-from`}
+                value={from}
+                maxLength={2}
+                autoComplete="off"
+                aria-invalid={badRange}
+                onChange={(event) => {
+                  setFrom(event.target.value);
+                }}
+              />
+            </Field>
+            <Field data-invalid={badRange}>
+              <FieldLabel htmlFor={`${id}-to`}>{words.row} to</FieldLabel>
+              <Input
+                id={`${id}-to`}
+                value={to}
+                maxLength={2}
+                autoComplete="off"
+                aria-invalid={badRange}
+                onChange={(event) => {
+                  setTo(event.target.value);
+                }}
+              />
+            </Field>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setOpen(false);
-            }}
-          >
-            Close
-          </Button>
-        </div>
+          {badRange ? (
+            <FieldError>
+              Use letters A to ZZ, the first {row} before the last, at most {MAX_ROWS} {row}s.
+            </FieldError>
+          ) : null}
+        </FieldSet>
 
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label={`${words.row} from`} width="w-20">
-            <input
-              value={from}
-              maxLength={2}
-              onChange={(event) => {
-                setFrom(event.target.value);
-              }}
-              className={controlClass}
-            />
-          </Field>
-          <Field label={`${words.row} to`} width="w-20">
-            <input
-              value={to}
-              maxLength={2}
-              onChange={(event) => {
-                setTo(event.target.value);
-              }}
-              className={controlClass}
-            />
-          </Field>
-          <Field label={`Per ${words.row.toLowerCase()}`} width="w-24">
-            <input
+        <div className="grid grid-cols-2 gap-3">
+          <Field data-invalid={badCount}>
+            <FieldLabel htmlFor={`${id}-per-row`}>Per {row}</FieldLabel>
+            <Input
+              id={`${id}-per-row`}
               value={perRow}
               inputMode="numeric"
+              autoComplete="off"
+              aria-invalid={badCount}
               onChange={(event) => {
                 setPerRow(event.target.value);
               }}
-              className={controlClass}
             />
+            {badCount ? <FieldError>At least one.</FieldError> : null}
           </Field>
-          <Field label={words.capacity} width="w-24">
-            <input
+          <Field data-invalid={badCapacity}>
+            <FieldLabel htmlFor={`${id}-capacity`}>{words.capacity}</FieldLabel>
+            <Input
+              id={`${id}-capacity`}
               value={capacity}
               inputMode="numeric"
+              autoComplete="off"
+              aria-invalid={badCapacity}
               onChange={(event) => {
                 setCapacity(event.target.value);
               }}
-              className={controlClass}
             />
-          </Field>
-          <Field label="Label prefix" width="w-28">
-            <input
-              value={prefix}
-              maxLength={8}
-              placeholder="S3-"
-              onChange={(event) => {
-                setPrefix(event.target.value);
-              }}
-              className={controlClass}
-            />
+            {badCapacity ? <FieldError>At least one.</FieldError> : null}
           </Field>
         </div>
 
-        <GridPreview rows={rows} columns={columns} prefix={prefix} words={words} />
+        <Field>
+          <FieldLabel htmlFor={`${id}-prefix`}>Label prefix</FieldLabel>
+          <Input
+            id={`${id}-prefix`}
+            value={prefix}
+            maxLength={8}
+            placeholder="S3-"
+            autoComplete="off"
+            onChange={(event) => {
+              setPrefix(event.target.value);
+            }}
+          />
+          <FieldDescription>Optional. Put in front of every label, like S3-A1.</FieldDescription>
+        </Field>
+      </FieldGroup>
 
-        {tooMany ? (
-          <p className="text-destructive text-sm">
+      <GridPreview rows={rows} columns={columns} prefix={prefix} words={words} />
+
+      {tooMany ? (
+        <Alert variant="destructive">
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+          <AlertTitle>Too many at once</AlertTitle>
+          <AlertDescription>
             That is {total} {words.many.toLowerCase()}, more than the {MAX_PLACES} one call may lay
             out. Do one {words.front.toLowerCase()} at a time.
-          </p>
-        ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
-        {refusal === null ? null : <p className="text-muted-foreground text-sm">{refusal}</p>}
+      {refusal === null ? null : (
+        <Alert variant="warning">
+          <HugeiconsIcon icon={LockIcon} strokeWidth={2} />
+          <AlertTitle>Your plan stops short of this</AlertTitle>
+          <AlertDescription>{refusal}</AlertDescription>
+        </Alert>
+      )}
 
-        <Button
-          disabled={pending || !ready}
-          onClick={() => {
-            onCreate({
-              rows,
-              columns,
-              labelPrefix: prefix.trim(),
-              capacity: Math.max(1, Number.parseInt(capacity, 10) || 1),
-            });
-          }}
-        >
-          {words.bulkAction}
-        </Button>
-      </CardContent>
-    </Card>
+      <Button type="submit" size="lg" disabled={pending || !ready}>
+        {pending ? (
+          <Spinner data-icon="inline-start" />
+        ) : (
+          <HugeiconsIcon icon={GridViewIcon} strokeWidth={2} data-icon="inline-start" />
+        )}
+        {words.bulkAction}
+      </Button>
+    </form>
   );
 }
 
@@ -228,28 +269,37 @@ function GridPreview({
 }) {
   const firstRow = rows.at(0);
   const lastRow = rows.at(-1);
+  const row = words.row.toLowerCase();
   if (firstRow === undefined || lastRow === undefined || columns === 0) {
     return (
-      <p className="text-muted-foreground text-sm">
-        Give a {words.row.toLowerCase()} range like A to J, and how many {words.many.toLowerCase()}{" "}
-        each {words.row.toLowerCase()} holds.
-      </p>
+      <Item variant="muted">
+        <ItemContent>
+          <ItemDescription>
+            Give a {row} range like A to J, and how many {words.many.toLowerCase()} each {row}{" "}
+            holds.
+          </ItemDescription>
+        </ItemContent>
+      </Item>
     );
   }
   const trimmed = prefix.trim();
   return (
-    <div className="rounded-md border border-border border-dashed p-3 text-sm">
-      <p className="text-foreground">
-        {rows.length} {rows.length === 1 ? words.row.toLowerCase() : `${words.row.toLowerCase()}s`}{" "}
-        × {columns} = <span className="font-semibold">{rows.length * columns}</span>{" "}
-        {words.many.toLowerCase()}
-      </p>
-      <p className="text-muted-foreground">
-        {trimmed}
-        {firstRow}1 through {trimmed}
-        {lastRow}
-        {columns}. Any label that already exists is left exactly as it is.
-      </p>
-    </div>
+    <Item variant="outline">
+      <ItemMedia variant="icon">
+        <HugeiconsIcon icon={GridViewIcon} strokeWidth={2} />
+      </ItemMedia>
+      <ItemContent>
+        <ItemTitle>
+          {rows.length} {rows.length === 1 ? row : `${row}s`} × {columns} = {rows.length * columns}{" "}
+          {words.many.toLowerCase()}
+        </ItemTitle>
+        <ItemDescription>
+          {trimmed}
+          {firstRow}1 through {trimmed}
+          {lastRow}
+          {columns}. Any label that already exists is left exactly as it is.
+        </ItemDescription>
+      </ItemContent>
+    </Item>
   );
 }

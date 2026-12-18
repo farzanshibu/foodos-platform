@@ -1,35 +1,25 @@
 /**
- * SOT: input, text-field, form-control-shape
- * WHAT   The shape every text control in the platform borrows: height, radius, border,
- *        focus ring, invalid state.
- * WHY    Written once so a select, a textarea and an input sitting in the same row are the
- *        same height and the same colour. A form where the controls disagree by two pixels
- *        is the thing that makes an interface feel homemade.
+ * SOT: input, input-primitive
+ * WHAT   shadcn input on UI SDK, style ui-sdk-rhea (preset b5LCkvXCy).
+ * WHY    One vocabulary for every surface. Restyle by editing variants here, never per call site.
+ * WHERE  packages/ui/components.json, apps/web/src/app/globals.css
  */
-import * as React from "react";
 
+import { Input as InputPrimitive } from "@ui-sdk/react/input";
+import type * as React from "react";
 import { cn } from "../../lib/utils";
 
-/** Shared by input, textarea and select. Not exported beyond the package's own controls. */
-export const controlClass = [
-  "w-full rounded-md border border-input bg-card text-foreground shadow-xs",
-  "transition-[border-color,box-shadow] duration-150 ease-[var(--ease-out)]",
-  "placeholder:text-muted-foreground",
-  "hover:border-border-strong",
-  "focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-0",
-  "disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-60",
-  "aria-[invalid=true]:border-destructive aria-[invalid=true]:outline-destructive",
-].join(" ");
+function Input({ className, type, ...props }: React.ComponentProps<typeof InputPrimitive>) {
+  return (
+    <InputPrimitive
+      type={type}
+      className={cn(
+        "h-8 w-full min-w-0 rounded-2xl border border-transparent bg-input/50 px-2.5 py-1 text-base transition-[color,box-shadow] duration-200 outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
 
-export const Input = React.forwardRef<
-  HTMLInputElement,
-  React.InputHTMLAttributes<HTMLInputElement>
->(({ className, type, ...props }, ref) => (
-  <input
-    ref={ref}
-    type={type}
-    className={cn(controlClass, "h-9 px-3 py-1 text-sm", className)}
-    {...props}
-  />
-));
-Input.displayName = "Input";
+export { Input };

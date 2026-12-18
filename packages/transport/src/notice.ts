@@ -16,7 +16,7 @@
  */
 import "server-only";
 
-import { connection, decode, encode } from "./connection";
+import { connection, decode, encode, hold, holding } from "./connection";
 
 /**
  * What a notice carries, and deliberately all it carries.
@@ -38,8 +38,10 @@ export type Notice = { readonly at: number };
  */
 export async function publishNotice(subject: string): Promise<void> {
   try {
-    const nc = await connection();
-    nc.publish(subject, encode({ at: Date.now() } satisfies Notice));
+    await holding(async () => {
+      const nc = await connection();
+      nc.publish(subject, encode({ at: Date.now() } satisfies Notice));
+    });
   } catch (error) {
     console.warn(`[notice] could not publish ${subject}`, error);
   }
@@ -56,7 +58,19 @@ export async function* subscribeNotices(
   subject: string,
   signal: AbortSignal,
 ): AsyncGenerator<Notice> {
-  const nc = await connection();
+  /**
+   * Held for the life of the subscription. Without the hold, a quiet basket let the idle
+   * close drain the connection underneath an open stream, and every watching phone fell
+   * into a reconnect loop.
+   */
+  const release = hold();
+  let nc: Awaited<ReturnType<typeof connection>>;
+  try {
+    nc = await connection();
+  } catch (error) {
+    release();
+    throw error;
+  }
   const subscription = nc.subscribe(subject);
   const stop = () => {
     subscription.unsubscribe();
@@ -71,5 +85,6 @@ export async function* subscribeNotices(
   } finally {
     signal.removeEventListener("abort", stop);
     subscription.unsubscribe();
+    release();
   }
 }

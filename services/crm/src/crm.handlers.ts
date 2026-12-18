@@ -2,16 +2,27 @@
  * SOT: crm-handlers, customer-handlers, review-handlers, favorite-handlers
  * WHAT   Business rules for diners, what they thought, and what they saved.
  * WHY    Two rules carry this file. A diner is matched on phone rather than created twice,
- *        because the same person scanning two tables is one relationship. And a review's
+ *        because the same person scanning two tables is one relationship - and on the
+ *        normalised phone, because the same person typing their number two ways is too. And a review's
  *        ratings are written once and never edited - only the restaurant's reply can change.
- * WHERE  services/crm/src/crm.service.ts
+ * HOW    Where a guest and staff share an operation, the guest is narrowed by the rules in
+ *        crm-rules.ts: a guest's favourites are their session's, and naming yourself at
+ *        checkout neither reveals nor rewrites a diner somebody else already is.
+ * WHERE  services/crm/src/crm.service.ts, services/crm/src/crm-rules.ts
  */
 import "server-only";
 
 import { ServiceError } from "@foodos/contracts";
 import { handlerFor } from "@foodos/core";
 
-import { customerService, favoriteService, loyaltyService, reviewService } from "./crm.service";
+import {
+  customerService,
+  favoriteService,
+  isUniqueViolation,
+  loyaltyService,
+  reviewService,
+} from "./crm.service";
+import { favoriteOwner, guestCustomerView, identifyWrite, phoneKey } from "./crm-rules";
 import type { CustomerRow, FavoriteRow, ReviewRow } from "./schema";
 
 const SEGMENTS = ["new", "returning", "vip", "inactive", "high_value"] as const;
@@ -27,6 +38,9 @@ const set = <T>(value: T | undefined, key: string): Record<string, T> =>
   value === undefined ? {} : { [key]: value };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const phoneTaken = () =>
+  new ServiceError("CONFLICT", "Another customer already has this phone number.");
 
 /**
  * Segments are derived, never stored. A stored segment is a segment that is wrong the moment
@@ -115,16 +129,12 @@ export const customerHandlers = [
       ...set(input.id, "id"),
       ...set(input.search, "search"),
     });
+    const balances = await loyaltyService.balances({
+      organizationId: ctx.orgId,
+      customerIds: page.items.map((row) => row.id),
+    });
     const now = Date.now();
-    const items = await Promise.all(
-      page.items.map(async (row) =>
-        toCustomerDto(
-          row,
-          await loyaltyService.balance({ organizationId: ctx.orgId, customerId: row.id }),
-          now,
-        ),
-      ),
-    );
+    const items = page.items.map((row) => toCustomerDto(row, balances.get(row.id) ?? 0, now));
     return {
       items:
         input.segment === undefined ? items : items.filter((row) => row.segment === input.segment),
@@ -134,44 +144,80 @@ export const customerHandlers = [
 
   /**
    * A guest naming themselves at checkout. Matched on phone, because scanning a second table
-   * next month is the same person and a restaurant that sees two of them learns nothing.
+   * next month is the same person and a restaurant that sees two of them learns nothing. The
+   * phone is matched normalised (`phoneKey`), so "09876543210" finds "+919876543210".
+   *
+   * The phone is a claim, not a proof, so a guest's match is read-only and their reply holds
+   * only what they sent - see `identifyWrite` and `guestCustomerView`. Staff, who can see who
+   * is standing at the till, still correct the record and get the whole profile back.
+   *
+   * Two identical identifies at once both find nobody; the unique index lets one create win,
+   * and the other is decided again against the winner instead of failing.
    */
   handlerFor("customer", "create", async ({ ctx, input }) => {
-    const existing =
-      input.phone === undefined
-        ? null
-        : await customerService.byPhone({ organizationId: ctx.orgId, phone: input.phone });
+    const phone = phoneKey(input.phone);
+    const holder = () =>
+      phone === null
+        ? Promise.resolve(null)
+        : customerService.byPhone({ organizationId: ctx.orgId, phone });
 
-    const row =
-      existing === null
-        ? await customerService.create({
-            id: crypto.randomUUID(),
-            organizationId: ctx.orgId,
-            name: input.name,
-            phone: input.phone ?? null,
-            email: input.email ?? null,
-          })
-        : await customerService.update({
-            organizationId: ctx.orgId,
-            id: existing.id,
-            patch: { name: input.name, ...set(input.email, "email") },
-          });
+    const identify = (existing: CustomerRow | null): Promise<CustomerRow | null> => {
+      const write = identifyWrite(ctx, existing, input);
+      if (write.kind === "create") {
+        return customerService.create({
+          id: crypto.randomUUID(),
+          organizationId: ctx.orgId,
+          name: input.name,
+          phone,
+          email: input.email ?? null,
+        });
+      }
+      if (write.kind === "update" && existing !== null) {
+        return customerService.update({
+          organizationId: ctx.orgId,
+          id: existing.id,
+          patch: write.patch,
+        });
+      }
+      return Promise.resolve(existing);
+    };
+
+    const row = (await identify(await holder())) ?? (await identify(await holder()));
 
     if (row === null) throw new ServiceError("INTERNAL", "The customer was not saved.");
-    return toCustomerDto(row, 0, Date.now());
+    if (ctx.role === "guest") return guestCustomerView(row, input, new Date());
+    return toCustomerDto(
+      row,
+      await loyaltyService.balance({ organizationId: ctx.orgId, customerId: row.id }),
+      Date.now(),
+    );
   }),
 
+  /**
+   * A phone is stored normalised, and one number is one diner: moving a diner onto a number
+   * somebody else already holds is refused rather than leaving two profiles to share it.
+   */
   handlerFor("customer", "update", async ({ ctx, input }) => {
-    const updated = await customerService.update({
-      organizationId: ctx.orgId,
-      id: input.id,
-      patch: {
-        ...set(input.name, "name"),
-        ...set(input.phone, "phone"),
-        ...set(input.email, "email"),
-        ...set(input.notes, "notes"),
-      },
-    });
+    const phone = input.phone == null ? null : phoneKey(input.phone);
+    if (phone !== null) {
+      const holder = await customerService.byPhone({ organizationId: ctx.orgId, phone });
+      if (holder !== null && holder.id !== input.id) throw phoneTaken();
+    }
+    const updated = await customerService
+      .update({
+        organizationId: ctx.orgId,
+        id: input.id,
+        patch: {
+          ...set(input.name, "name"),
+          ...(input.phone === undefined ? {} : { phone }),
+          ...set(input.email, "email"),
+          ...set(input.notes, "notes"),
+        },
+      })
+      .catch((error: unknown) => {
+        /** The same clash, lost to a write that landed between the check and this one. */
+        throw isUniqueViolation(error) ? phoneTaken() : error;
+      });
     if (updated === null) throw new ServiceError("NOT_FOUND", "Customer not found.");
     return toCustomerDto(
       updated,
@@ -236,12 +282,6 @@ export const reviewHandlers = [
       body: input.body ?? null,
     });
     if (created === null) throw new ServiceError("INTERNAL", "The review was not saved.");
-    if (created.customerId !== null) {
-      await loyaltyService.bumpReviewCount({
-        organizationId: ctx.orgId,
-        customerId: created.customerId,
-      });
-    }
     return toReviewDto(created);
   }),
 
@@ -286,27 +326,51 @@ export const favoriteHandlers = [
       organizationId: ctx.orgId,
       limit: input.limit,
       cursor: input.cursor ?? null,
-      owner: ctx.role === "guest" ? ctx.userId : null,
+      owner: favoriteOwner(ctx),
       ...set(input.kind, "kind"),
     });
     return { items: page.items.map(toFavoriteDto), nextCursor: page.nextCursor };
   }),
 
+  /**
+   * Saving something already saved hands back the row that exists rather than a second one,
+   * so a double tap on a heart is one favourite. The unique index on owner + kind + target is
+   * what makes that true under a race; the lookup first just saves the insert most of the time.
+   */
   handlerFor("favorite", "create", async ({ ctx, input }) => {
+    const key = {
+      organizationId: ctx.orgId,
+      owner: favoriteOwner(ctx),
+      kind: input.kind,
+      targetId: input.targetId,
+    };
+    const already = await favoriteService.find(key);
+    if (already !== null) return toFavoriteDto(already);
+
     const created = await favoriteService.create({
       id: crypto.randomUUID(),
       organizationId: ctx.orgId,
-      sessionId: ctx.role === "guest" ? ctx.userId : null,
+      sessionId: key.owner,
       kind: input.kind,
       targetId: input.targetId,
       name: "",
     });
-    if (created === null) throw new ServiceError("INTERNAL", "The favourite was not saved.");
-    return toFavoriteDto(created);
+    /** Null when a second tap won the race between the lookup and the insert: theirs is ours. */
+    const saved = created ?? (await favoriteService.find(key));
+    if (saved === null) throw new ServiceError("INTERNAL", "The favourite was not saved.");
+    return toFavoriteDto(saved);
   }),
 
+  /**
+   * A guest removes their own favourite and nobody else's. Somebody else's id answers
+   * NOT_FOUND, the same as an id that never existed, so probing ids learns nothing.
+   */
   handlerFor("favorite", "delete", async ({ ctx, input }) => {
-    const removed = await favoriteService.remove({ organizationId: ctx.orgId, id: input.id });
+    const removed = await favoriteService.remove({
+      organizationId: ctx.orgId,
+      id: input.id,
+      owner: favoriteOwner(ctx),
+    });
     if (removed === null) throw new ServiceError("NOT_FOUND", "Favourite not found.");
     return removed;
   }),

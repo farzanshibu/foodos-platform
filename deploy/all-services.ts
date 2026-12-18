@@ -1,21 +1,29 @@
 /**
- * All eleven services in one process, plus a health endpoint.
- *
- * For a free-tier host that gives one small web service rather than eleven. Each service
- * entry boots itself on import (subscribes, registers consumers), and they already carry
- * distinct queue groups and durable names. Connections are shared by group (see GROUP and connectionScope).
+ * SOT: services-host, all-services, health-endpoint, readiness, bus-bridge
+ * WHAT   All eleven services in one process, plus liveness, readiness and the bus bridge.
+ * WHY    For a free-tier host that gives one small web service rather than eleven. Each service
+ *        entry boots itself on import (subscribes, registers consumers), and they already carry
+ *        distinct queue groups and durable names. Connections are shared by group (see GROUP
+ *        and connectionScope).
+ * HOW    `GET /health` is liveness: 200 for as long as the process is up, including while it
+ *        drains, so a platform never kills it mid-drain for looking unhealthy. `GET /ready` is
+ *        readiness: 503 while any bus connection is down or once shutdown has begun, so traffic
+ *        is routed away before the subscriptions go. SIGTERM runs the shared shutdown sequence
+ *        (packages/transport/src/lifecycle.ts); this file adds the HTTP server to it.
  *
  *   tsx --conditions=react-server deploy/all-services.ts
+ *
+ * WHERE  Dockerfile, .github/workflows/keep-alive.yml (pings /health)
  */
-import { createServer } from "node:http";
-
 import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import { connectionScope } from "../packages/transport/src/connection";
-import {
-  publishCommandDirect,
-  rpcRawDirect,
-} from "../packages/transport/src/request";
+import { envelope as envelopeSchema } from "../packages/contracts/src/envelope";
+import { env } from "../packages/env/src/index";
+import { busLinks, connectionScope } from "../packages/transport/src/connection";
+import { describeError } from "../packages/transport/src/flow";
+import { installShutdown, isShuttingDown, onShutdown } from "../packages/transport/src/lifecycle";
+import { publishCommandDirect, rpcRawDirect } from "../packages/transport/src/request";
 
 const SERVICES = [
   "audit",
@@ -50,6 +58,10 @@ const GROUP: Record<(typeof SERVICES)[number], string> = {
   projects: "g4",
 };
 
+const GROUPS = new Set(Object.values(GROUP));
+
+installShutdown();
+
 const booted: string[] = [];
 
 for (const name of SERVICES) {
@@ -59,9 +71,10 @@ for (const name of SERVICES) {
   console.info(`[all] started ${name}`);
 }
 
-const port = Number(process.env["PORT"] ?? 10000);
-const bridgeToken = process.env["BUS_BRIDGE_TOKEN"] ?? "";
+const bridgeToken = env.busBridgeToken() ?? "";
 const MAX_BODY = 600 * 1024;
+/** The longest a bridged rpc may ask to wait; past every deadline the registry declares. */
+const MAX_BRIDGE_TIMEOUT_MS = 30_000;
 
 function authorised(header: string | undefined): boolean {
   if (bridgeToken.length === 0 || header === undefined) return false;
@@ -70,52 +83,113 @@ function authorised(header: string | undefined): boolean {
   return given.length === wanted.length && timingSafeEqual(given, wanted);
 }
 
-async function readJson(req: import("node:http").IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
-    size += (chunk as Buffer).length;
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += bytes.length;
     if (size > MAX_BODY) throw new Error("body too large");
-    chunks.push(chunk as Buffer);
+    chunks.push(bytes);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+  const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return parsed;
 }
 
-createServer((req, res) => {
-  if (req.method === "GET" && (req.url === "/health" || req.url === "/")) {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, services: booted }));
+/** One field off a parsed body, without asserting the body's shape. */
+function field(body: unknown, name: string): unknown {
+  if (typeof body !== "object" || body === null) return undefined;
+  return new Map(Object.entries(body)).get(name);
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+/**
+ * Ready means every service booted, every group's bus connection is up, and nothing has
+ * asked this process to stop. Anything less and a load balancer should look elsewhere.
+ */
+function readiness(): { ready: boolean; links: ReturnType<typeof busLinks> } {
+  const links = busLinks();
+  const ready =
+    !isShuttingDown() &&
+    booted.length === SERVICES.length &&
+    links.length >= GROUPS.size &&
+    links.every((link) => link.connected);
+  return { ready, links };
+}
+
+async function bridge(req: IncomingMessage, res: ServerResponse, url: string): Promise<void> {
+  const body = await readJson(req);
+  const subject = field(body, "subject");
+  const parsed = envelopeSchema.safeParse(field(body, "envelope"));
+  if (typeof subject !== "string" || !parsed.success) {
+    res.writeHead(400).end();
     return;
   }
-  if (req.method === "POST" && (req.url === "/bridge/rpc" || req.url === "/bridge/command")) {
+  const envelope = parsed.data;
+  // Whatever the bus call touches rides one of the group connections.
+  await connectionScope.run("g1", async () => {
+    if (url === "/bridge/rpc") {
+      const asked = Number(field(body, "timeoutMs") ?? 5_000);
+      const timeoutMs = Number.isFinite(asked)
+        ? Math.min(Math.max(asked, 1), MAX_BRIDGE_TIMEOUT_MS)
+        : 5_000;
+      json(res, 200, await rpcRawDirect(subject, envelope, timeoutMs));
+    } else {
+      await publishCommandDirect({ subject, envelope });
+      json(res, 200, {});
+    }
+  });
+}
+
+const server = createServer((req, res) => {
+  const url = req.url ?? "/";
+  if (req.method === "GET" && (url === "/health" || url === "/")) {
+    json(res, 200, { ok: true, services: booted, bus: busLinks() });
+    return;
+  }
+  if (req.method === "GET" && url === "/ready") {
+    const { ready, links } = readiness();
+    json(res, ready ? 200 : 503, {
+      ready,
+      stopping: isShuttingDown(),
+      services: booted,
+      bus: links,
+    });
+    return;
+  }
+  if (req.method === "POST" && (url === "/bridge/rpc" || url === "/bridge/command")) {
     if (!authorised(req.headers.authorization)) {
       res.writeHead(401).end();
       return;
     }
-    void (async () => {
-      try {
-        const body = await readJson(req);
-        const subject = String(body["subject"] ?? "");
-        const envelope = body["envelope"] as never;
-        // Whatever the bus call touches rides one of the group connections.
-        await connectionScope.run("g1", async () => {
-          if (req.url === "/bridge/rpc") {
-            const timeoutMs = Math.min(Number(body["timeoutMs"] ?? 5_000), 30_000);
-            const reply = await rpcRawDirect(subject, envelope, timeoutMs);
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(reply));
-          } else {
-            await publishCommandDirect({ subject, envelope });
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end("{}");
-          }
-        });
-      } catch (error) {
-        console.error("[bridge]", error instanceof Error ? error.message : String(error));
-        res.writeHead(502).end();
-      }
-    })();
+    // Draining: say so at once rather than start a bus call on a connection about to close.
+    if (isShuttingDown()) {
+      res.writeHead(503, { "retry-after": "1" }).end();
+      return;
+    }
+    bridge(req, res, url).catch((error: unknown) => {
+      console.error(`[bridge] ${url} failed: ${describeError(error)}`);
+      if (!res.headersSent) res.writeHead(502);
+      res.end();
+    });
     return;
   }
   res.writeHead(404).end();
-}).listen(port, () => console.info(`[all] health + bridge on :${String(port)}`));
+});
+
+server.listen(env.httpPort(), () => {
+  console.info(`[all] health, readiness and bridge on :${String(env.httpPort())}`);
+});
+
+/** After the subscriptions drain and before the bus closes, so a bridged call in flight lands. */
+onShutdown(
+  () =>
+    new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections();
+    }),
+);

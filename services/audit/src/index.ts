@@ -12,9 +12,10 @@
 import "server-only";
 
 import { defineConsumer, defineService, handlerFor } from "@foodos/core";
+import { closeDatabases } from "@foodos/db";
 import { env } from "@foodos/env";
 import { queueGroup } from "@foodos/registry";
-import { closeConnection, consume, serveRpc } from "@foodos/transport";
+import { consume, installShutdown, onShutdown, serveRpc } from "@foodos/transport";
 
 import { auditService } from "./audit.service";
 
@@ -41,15 +42,19 @@ async function main() {
       queue: queueGroup("audit"),
       handler: (raw, subject) => runtime.handle(raw, subject),
       unreadable: runtime.unreadable,
+      overloaded: (raw) => runtime.overloaded(raw),
     });
     console.info(`[audit] serving ${route.subject}`);
   }
 
   // The trail. Every audited mutation in the platform lands here.
-  void consume({
+  await consume({
     stream: "EVT",
     durable: "audit-trail",
     filterSubject: "evt.>",
+    // Order-free: each row is its own insert, keyed and deduped on requestId. Four at once
+    // clears a backlog without taking the whole pool from the rpc path beside it.
+    concurrency: 4,
     handler: defineConsumer({ secret }, async ({ meta, payload }) => {
       await auditService.record({
         organizationId: meta.orgId,
@@ -70,5 +75,9 @@ main().catch((error) => {
   process.exit(1);
 });
 
-process.on("SIGINT", () => void closeConnection().then(() => process.exit(0)));
-process.on("SIGTERM", () => void closeConnection().then(() => process.exit(0)));
+/**
+ * SIGTERM drains every subscription and consumer, waits for their in-flight work, then
+ * closes the database pool and the bus. See packages/transport/src/lifecycle.ts.
+ */
+onShutdown(closeDatabases);
+installShutdown();

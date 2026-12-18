@@ -6,14 +6,33 @@
  *        is the entire difference between the feature working and feeling broken.
  * HOW    Names are assigned by the server, never asked for. Nobody types their name to order
  *        a dosa, and a free-text field shared with whoever else scanned that code is a field
- *        somebody writes something unpleasant into.
+ *        somebody writes something unpleasant into. Initials in a row of avatars say "a
+ *        table" at a glance; the names underneath say who. The names are joined by the
+ *        language's own list format ("Asha, Priya और Arjun"), never by a hard-coded "and".
  * WHERE  apps/web/src/features/table/table-cart-provider.tsx, cart-page.tsx
  */
 "use client";
 
-import { cn } from "@foodos/ui/lib/utils";
+import type { PlaceKind } from "@foodos/contracts";
+import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@foodos/ui/avatar";
+import { Badge } from "@foodos/ui/badge";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+} from "@foodos/ui/item";
+import { Spinner } from "@foodos/ui/spinner";
 
+import { useCopy } from "@/features/table/i18n/locale-provider";
 import type { StreamState, TableMember } from "@/features/table/table-cart-provider";
+
+/** Avatars shown before the rest collapse into "+n". */
+const SHOWN = 4;
+
+const initialOf = (name: string) => name.trim().charAt(0).toUpperCase() || "?";
 
 /**
  * The people at this table.
@@ -24,8 +43,11 @@ import type { StreamState, TableMember } from "@/features/table/table-cart-provi
 export function TableParty(props: {
   members: readonly TableMember[];
   stream: StreamState;
+  /** A cinema seat's party is "at this seat", not "at this table". */
+  placeKind: PlaceKind | null;
   className?: string;
 }) {
+  const { t, list } = useCopy();
   if (props.members.length <= 1) return null;
 
   const ordered = [...props.members].sort((left, right) =>
@@ -33,59 +55,61 @@ export function TableParty(props: {
   );
 
   return (
-    <section
-      className={cn("rounded-lg border border-border bg-muted/40 px-3 py-2.5", props.className)}
-      aria-label="People ordering at this table"
+    <Item
+      variant="muted"
+      size="sm"
+      role="region"
+      aria-label={props.placeKind === "seat" ? t("party.regionSeat") : t("party.regionTable")}
+      className={props.className}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        <span className="font-medium text-muted-foreground text-xs">
-          Ordering together ({props.members.length})
-        </span>
-        {ordered.map((member) => (
-          <span
-            key={member.sessionId}
-            className={cn(
-              "rounded-full border px-2 py-0.5 text-xs",
-              member.isYou
-                ? "border-primary/40 bg-primary/10 font-medium text-foreground"
-                : "border-border bg-background text-muted-foreground",
-            )}
-          >
-            {member.isYou ? `${member.name} (you)` : member.name}
-          </span>
-        ))}
-      </div>
-      <LiveState stream={props.stream} />
-    </section>
+      <ItemMedia>
+        <AvatarGroup>
+          {ordered.slice(0, SHOWN).map((member) => (
+            <Avatar key={member.sessionId} size="sm">
+              <AvatarFallback>{initialOf(member.name)}</AvatarFallback>
+            </Avatar>
+          ))}
+          {ordered.length > SHOWN ? (
+            <AvatarGroupCount>+{ordered.length - SHOWN}</AvatarGroupCount>
+          ) : null}
+        </AvatarGroup>
+      </ItemMedia>
+      <ItemContent className="min-w-0">
+        <ItemTitle>{t("party.title")}</ItemTitle>
+        <ItemDescription>
+          {list(
+            ordered.map((member) =>
+              member.isYou ? t("party.you", { name: member.name }) : member.name,
+            ),
+          )}
+        </ItemDescription>
+        {props.stream === "polling" ? (
+          <p className="text-muted-foreground text-xs">{t("party.polling")}</p>
+        ) : null}
+      </ItemContent>
+      <ItemActions>
+        <LiveState stream={props.stream} />
+      </ItemActions>
+    </Item>
   );
 }
 
 /**
  * Said plainly, because the honest states differ.
  *
- * A table told "updating live" believes what it sees. A table quietly on a fallback poll must
- * not be told the same thing - the list is still correct, just a few seconds behind, and
- * somebody about to press Confirm deserves to know which of those they are looking at.
+ * A table told "live" believes what it sees. A table quietly on a fallback poll must not be
+ * told the same thing - the list is still correct, just a few seconds behind, and somebody
+ * about to press Confirm deserves to know which of those they are looking at.
  */
 function LiveState({ stream }: { stream: StreamState }) {
-  const label =
-    stream === "live"
-      ? "Updating live as people add things"
-      : stream === "polling"
-        ? "Checking every few seconds - your connection will not hold a live link"
-        : "Connecting…";
-
+  const { t } = useCopy();
+  if (stream === "live") return <Badge variant="success">{t("party.live")}</Badge>;
+  if (stream === "polling") return <Badge variant="warning">{t("party.delayed")}</Badge>;
   return (
-    <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-      <span
-        aria-hidden="true"
-        className={cn(
-          "size-1.5 rounded-full",
-          stream === "live" ? "bg-primary" : "bg-muted-foreground/50",
-        )}
-      />
-      {label}
-    </p>
+    <Badge variant="secondary">
+      <Spinner data-icon="inline-start" />
+      {t("party.connecting")}
+    </Badge>
   );
 }
 
@@ -97,5 +121,5 @@ function LiveState({ stream }: { stream: StreamState }) {
  */
 export function AddedBy({ name, isMine }: { name: string | null; isMine: boolean }) {
   if (isMine || name === null) return null;
-  return <span className="text-muted-foreground text-xs">· {name}</span>;
+  return <span className="font-normal text-muted-foreground text-xs">· {name}</span>;
 }

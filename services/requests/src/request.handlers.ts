@@ -4,13 +4,15 @@
  * WHY    The feature only holds together if two things are true: a guest's submission is
  *        validated against the form as it is RIGHT NOW, and nobody can turn the request cards
  *        into a doorbell. Both live here.
- * HOW    Every transition is checked against the state machine and written to the event trail,
- *        so "who acknowledged this and when" is answerable a month later.
+ * HOW    Every transition is checked against the state machine and written to the event trail
+ *        in the same transaction as the change, guarded on the status it was checked against,
+ *        so "who acknowledged this and when" is answerable a month later and two staff cannot
+ *        both move one request. A request remembers whether it came from a table or a seat.
  * WHERE  services/requests/src/form.ts, services/requests/src/constants.ts
  */
 import "server-only";
 
-import { type InputOf, ServiceError } from "@foodos/contracts";
+import { type InputOf, PLACE_KINDS, ServiceError } from "@foodos/contracts";
 import { handlerFor, type ServiceContext, serviceCall } from "@foodos/core";
 import { env } from "@foodos/env";
 
@@ -69,6 +71,8 @@ const asDestination = (value: string): Destination =>
 const asEvent = (value: string): EventName => EVENTS.find((c) => c === value) ?? "created";
 const asActorType = (value: string): ActorType => ACTOR_TYPES.find((c) => c === value) ?? "system";
 const asStatus = (value: string): RequestStatus => (isRequestStatus(value) ? value : "submitted");
+/** Null for a row written before the kind was kept, or for anything the floor never said. */
+const asPlaceKind = (value: string | null) => PLACE_KINDS.find((kind) => kind === value) ?? null;
 
 const set = <T>(value: T | undefined, key: string): Record<string, T> =>
   value === undefined ? {} : { [key]: value };
@@ -120,6 +124,7 @@ function toRequestDto(args: {
     branchId: args.row.branchId,
     placeId: args.row.placeId,
     placeLabel: args.row.placeLabel,
+    placeKind: asPlaceKind(args.row.placeKind),
     requestTypeId: args.type.id,
     requestTypeKey: args.type.key,
     requestTypeName: args.type.name,
@@ -263,18 +268,26 @@ export const requestTypeHandlers = [
 /**
  * Where the person submitting this actually is. A guest never sends a table id - they could
  * name any table in the building - so it is read back from the QR session the server opened
- * for them. Staff submitting on somebody's behalf get no table, which is correct: they are
- * standing there.
+ * for them, with whether it is a table or a seat. Staff submitting on somebody's behalf get no
+ * place, which is correct: they are standing there.
  */
 async function whereFrom(ctx: ServiceContext): Promise<{
   branchId: string;
   placeId: string | null;
   placeLabel: string | null;
+  placeKind: (typeof PLACE_KINDS)[number] | null;
   guestName: string | null;
   guestPhone: string | null;
 }> {
   if (ctx.role !== "guest") {
-    return { branchId: "", placeId: null, placeLabel: null, guestName: null, guestPhone: null };
+    return {
+      branchId: "",
+      placeId: null,
+      placeLabel: null,
+      placeKind: null,
+      guestName: null,
+      guestPhone: null,
+    };
   }
   const session = await serviceCall({
     ctx,
@@ -287,24 +300,19 @@ async function whereFrom(ctx: ServiceContext): Promise<{
     branchId: session.context.branchId ?? "",
     placeId: session.context.placeId,
     placeLabel: session.context.placeLabel,
+    placeKind: session.context.placeKind,
     guestName: session.guestName,
     guestPhone: session.guestPhone,
   };
 }
 
-/** Two guards so the request cards stay a service and do not become a doorbell. */
-async function assertNotSpam(args: {
-  organizationId: string;
-  placeId: string | null;
-  requestTypeId: string;
-}) {
-  if (args.placeId === null) return;
-  const open = await requestService.openForTable({
-    organizationId: args.organizationId,
-    placeId: args.placeId,
-    requestTypeId: args.requestTypeId,
-  });
-
+/**
+ * Two guards so the request cards stay a service and do not become a doorbell. Handed the
+ * requests of this type the place already has open, from inside the submission's own
+ * transaction and lock (`requestService.submit`), so a double tap is refused rather than
+ * raced.
+ */
+function refuseSpam(open: readonly ServiceRequestRow[]) {
   const sameAgain = open.find(
     (row) => Date.now() - row.submittedAt.getTime() < DUPLICATE_WINDOW_SECONDS * 1000,
   );
@@ -363,37 +371,31 @@ export const serviceRequestHandlers = [
       throw new ServiceError("CONFLICT", "Scan the code on your table to make this request.");
     }
 
-    await assertNotSpam({
-      organizationId: ctx.orgId,
-      placeId: origin.placeId,
-      requestTypeId: type.id,
-    });
-
     const id = crypto.randomUUID();
-    const created = await requestService.create({
-      id,
-      organizationId: ctx.orgId,
-      branchId: origin.branchId === "" ? (type.branchId ?? "") : origin.branchId,
-      placeId: origin.placeId,
-      placeLabel: origin.placeLabel,
-      requestTypeId: type.id,
-      sessionId: ctx.role === "guest" ? ctx.userId : null,
-      guestName: origin.guestName,
-      guestPhone: origin.guestPhone,
-      orderId: input.orderId ?? null,
-      formData: data,
-      slaMinutes: type.slaMinutes,
+    const created = await requestService.submit({
+      values: {
+        id,
+        organizationId: ctx.orgId,
+        branchId: origin.branchId === "" ? (type.branchId ?? "") : origin.branchId,
+        placeId: origin.placeId,
+        placeLabel: origin.placeLabel,
+        placeKind: origin.placeKind,
+        requestTypeId: type.id,
+        sessionId: ctx.role === "guest" ? ctx.userId : null,
+        guestName: origin.guestName,
+        guestPhone: origin.guestPhone,
+        orderId: input.orderId ?? null,
+        formData: data,
+        slaMinutes: type.slaMinutes,
+      },
+      event: {
+        event: "created",
+        actorType: ctx.role === "guest" ? "customer" : "staff",
+        actorUserId: ctx.role === "guest" ? null : ctx.userId,
+      },
+      guard: refuseSpam,
     });
     if (created === null) throw new ServiceError("INTERNAL", "The request was not submitted.");
-
-    await requestService.addEvent({
-      id: crypto.randomUUID(),
-      organizationId: ctx.orgId,
-      serviceRequestId: id,
-      event: "created",
-      actorType: ctx.role === "guest" ? "customer" : "staff",
-      actorUserId: ctx.role === "guest" ? null : ctx.userId,
-    });
 
     return loadRequest(ctx.orgId, id);
   }),
@@ -411,18 +413,17 @@ export const serviceRequestHandlers = [
       throw new ServiceError("CONFLICT", "Somebody is already dealing with this request.");
     }
 
-    await requestService.update({
+    const cancelled = await requestService.transition({
       organizationId: ctx.orgId,
       id: input.id,
+      from,
       patch: { status: "cancelled" },
+      event: { event: "cancelled", actorType: "customer" },
     });
-    await requestService.addEvent({
-      id: crypto.randomUUID(),
-      organizationId: ctx.orgId,
-      serviceRequestId: input.id,
-      event: "cancelled",
-      actorType: "customer",
-    });
+    /** Staff picked it up between the check above and this write. */
+    if (cancelled === null) {
+      throw new ServiceError("CONFLICT", "Somebody is already dealing with this request.");
+    }
     return loadRequest(ctx.orgId, input.id);
   }),
 
@@ -449,6 +450,13 @@ function nextStatus(action: ManageInput["action"]): RequestStatus | null {
   }
 }
 
+/** What the trail records beside a staff step: why it was refused, or the note on finishing. */
+function staffNote(input: ManageInput): string | null {
+  if (input.action === "reject") return input.reason;
+  if (input.action === "complete") return input.note ?? null;
+  return null;
+}
+
 async function applyStaffAction(args: {
   organizationId: string;
   actorUserId: string;
@@ -458,22 +466,21 @@ async function applyStaffAction(args: {
   const { organizationId, existing, input } = args;
 
   if (input.action === "assign" || input.action === "set_priority") {
-    await requestService.update({
+    const changed = await requestService.transition({
       organizationId,
       id: input.id,
+      from: null,
       patch:
         input.action === "assign"
           ? { assignedStaffId: input.staffId }
           : { priority: input.priority },
+      event: {
+        event: input.action === "assign" ? "assigned" : "escalated",
+        actorType: "staff",
+        actorUserId: args.actorUserId,
+      },
     });
-    await requestService.addEvent({
-      id: crypto.randomUUID(),
-      organizationId,
-      serviceRequestId: input.id,
-      event: input.action === "assign" ? "assigned" : "escalated",
-      actorType: "staff",
-      actorUserId: args.actorUserId,
-    });
+    if (changed === null) throw new ServiceError("NOT_FOUND", "Request not found.");
     return;
   }
 
@@ -489,9 +496,10 @@ async function applyStaffAction(args: {
   const now = new Date();
   const seconds = (from: Date) => Math.max(0, Math.round((now.getTime() - from.getTime()) / 1000));
 
-  await requestService.update({
+  const moved = await requestService.transition({
     organizationId,
     id: input.id,
+    from,
     patch: {
       status: to,
       ...(to === "acknowledged"
@@ -503,20 +511,10 @@ async function applyStaffAction(args: {
         : {}),
       ...(input.action === "reject" ? { rejectionReason: input.reason } : {}),
     },
+    event: { event: to, actorType: "staff", actorUserId: args.actorUserId, note: staffNote(input) },
   });
-
-  await requestService.addEvent({
-    id: crypto.randomUUID(),
-    organizationId,
-    serviceRequestId: input.id,
-    event: to === "in_progress" ? "in_progress" : to,
-    actorType: "staff",
-    actorUserId: args.actorUserId,
-    note:
-      input.action === "reject"
-        ? input.reason
-        : input.action === "complete"
-          ? (input.note ?? null)
-          : null,
-  });
+  /** Somebody else moved it between the read and this write; theirs stands. */
+  if (moved === null) {
+    throw new ServiceError("CONFLICT", "Somebody else has just updated this request.");
+  }
 }

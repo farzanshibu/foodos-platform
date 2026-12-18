@@ -1,23 +1,33 @@
 /**
- * SOT: place-editor, place-status-change, place-grid-coordinate-edit, place-coordinate-rule
+ * SOT: place-editor, place-status-change, place-grid-coordinate-edit, place-coordinate-rule,
+ *      status-swatch, status-legend
  * WHAT   The one thing that edits a place: its state, and where it sits in the grid. Also the
- *        rule that a coordinate is both halves or neither.
- * WHY    There is exactly one of these because there are two ways to reach a place - a card in
+ *        rule that a coordinate is both halves or neither, and the status swatch and key that
+ *        the list, the map and this editor all draw a status with.
+ * WHY    There is exactly one of these because there are two ways to reach a place - a tile in
  *        the list and a cell in the seat map - and a second editor would be the copy that stops
- *        matching. Both views render this component; neither knows what it contains.
+ *        matching. Both views open the same side sheet with this inside; neither knows what it
+ *        contains.
  * HOW    Mount it with `key={place.id}`. The coordinate inputs start from the place they were
  *        given, so remounting is what makes selecting a different seat show that seat's row
- *        rather than the previous one's. `readCoordinate` is exported because the create row
- *        asks the same question of the same two boxes.
+ *        rather than the previous one's. `readCoordinate` is exported because the create form
+ *        asks the same question of the same two boxes. Statuses are a vertical toggle list
+ *        drawn with the same swatch as the map, so the editor and the floor read alike.
  * WHERE  apps/web/src/features/manage/places-manager.tsx, seat-map.tsx
  */
 "use client";
 
 import { Button } from "@foodos/ui/button";
+import { Field, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@foodos/ui/field";
 import { Gate } from "@foodos/ui/gate";
-import { useState } from "react";
+import { Input } from "@foodos/ui/input";
+import { cn } from "@foodos/ui/lib/utils";
+import { Spinner } from "@foodos/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@foodos/ui/toggle-group";
+import { Location01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useId, useState } from "react";
 
-import { controlClass, Field } from "@/features/manage/inline-create";
 import type { Place, PlaceStatus, PlaceWords } from "@/features/manage/place-words";
 import { coordinateHint, STATUSES, toneFor, wordsFor } from "@/features/manage/place-words";
 
@@ -37,6 +47,53 @@ export function readCoordinate(row: string, number: string): Coordinate | null {
   return { rowLabel, columnNumber };
 }
 
+const isStatus = (value: unknown): value is PlaceStatus =>
+  STATUSES.some((status) => status === value);
+
+/** The status drawn as the map draws it: fill, border style and mark, never colour alone. */
+export function StatusSwatch({ status, className }: { status: PlaceStatus; className?: string }) {
+  const tone = toneFor(status);
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex size-6 shrink-0 items-center justify-center rounded-md border text-[0.6rem]",
+        tone.cell,
+        className,
+      )}
+    >
+      {tone.mark}
+    </span>
+  );
+}
+
+/**
+ * The key. Every status is a fill, a border and a mark, so none of them is only a colour.
+ * `gaps` adds the one thing a map shows that a list cannot: an empty column is an aisle or a
+ * position with no seat, never a seat drawn in a colour somebody cannot see.
+ */
+export function StatusLegend({ gaps = false }: { gaps?: boolean }) {
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-2" aria-label="Status key">
+      {STATUSES.map((status) => (
+        <li key={status} className="flex items-center gap-1.5">
+          <StatusSwatch status={status} />
+          <span className="text-muted-foreground text-xs">{toneFor(status).word}</span>
+        </li>
+      ))}
+      {gaps ? (
+        <li className="flex items-center gap-1.5">
+          <span aria-hidden="true" className="flex h-6 shrink-0 items-center gap-2">
+            <span className="size-2.5 rounded-sm border border-border bg-card" />
+            <span className="size-2.5 rounded-sm border border-border bg-card" />
+          </span>
+          <span className="text-muted-foreground text-xs">Gap: an aisle, or no seat there</span>
+        </li>
+      ) : null}
+    </ul>
+  );
+}
+
 export function PlaceEditor({
   place,
   pending,
@@ -49,24 +106,36 @@ export function PlaceEditor({
   onCoordinates: (id: string, coordinate: Coordinate) => void;
 }) {
   return (
-    <div className="space-y-3">
+    <FieldGroup>
       <Gate resource="place" operation="manage">
-        <div className="flex flex-wrap gap-1">
-          {STATUSES.map((status) => (
-            <Button
-              key={status}
-              size="sm"
-              variant={place.status === status ? "default" : "outline"}
-              disabled={pending}
-              onClick={() => {
-                onStatus(place.id, status);
-              }}
-            >
-              <span aria-hidden="true">{toneFor(status).mark}</span>
-              {toneFor(status).word}
-            </Button>
-          ))}
-        </div>
+        <FieldSet>
+          <FieldLegend variant="label">Status</FieldLegend>
+          <ToggleGroup
+            orientation="vertical"
+            variant="outline"
+            spacing={1}
+            className="w-full"
+            deselectable={false}
+            disabled={pending}
+            value={[place.status]}
+            onValueChange={(next) => {
+              const chosen = next[0];
+              if (isStatus(chosen) && chosen !== place.status) onStatus(place.id, chosen);
+            }}
+          >
+            {STATUSES.map((status) => (
+              <ToggleGroupItem
+                key={status}
+                value={status}
+                size="lg"
+                className="h-11 justify-start gap-3"
+              >
+                <StatusSwatch status={status} />
+                {toneFor(status).word}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </FieldSet>
       </Gate>
 
       <Gate resource="place" operation="update">
@@ -77,7 +146,7 @@ export function PlaceEditor({
           onCoordinates={onCoordinates}
         />
       </Gate>
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -97,47 +166,70 @@ function CoordinateForm({
   words: PlaceWords;
   onCoordinates: (id: string, coordinate: Coordinate) => void;
 }) {
+  const id = useId();
   const [row, setRow] = useState(place.rowLabel ?? "");
   const [column, setColumn] = useState(
     place.columnNumber === null ? "" : String(place.columnNumber),
   );
   const coordinate = readCoordinate(row, column);
+  const invalid = coordinate === null;
+  const unchanged =
+    coordinate !== null &&
+    coordinate.rowLabel === place.rowLabel &&
+    coordinate.columnNumber === place.columnNumber;
 
   return (
-    <div className="flex flex-wrap items-end gap-2">
-      <Field label={words.row} width="w-20">
-        <input
-          value={row}
-          maxLength={4}
-          onChange={(event) => {
-            setRow(event.target.value);
-          }}
-          className={controlClass}
-        />
-      </Field>
-      <Field label={words.number} width="w-24">
-        <input
-          value={column}
-          inputMode="numeric"
-          onChange={(event) => {
-            setColumn(event.target.value);
-          }}
-          className={controlClass}
-        />
-      </Field>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={pending || coordinate === null}
-        onClick={() => {
-          if (coordinate !== null) onCoordinates(place.id, coordinate);
-        }}
-      >
-        Save position
-      </Button>
-      {coordinate === null ? (
-        <p className="text-muted-foreground text-xs">{coordinateHint(words)}</p>
-      ) : null}
-    </div>
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (coordinate !== null) onCoordinates(place.id, coordinate);
+      }}
+    >
+      <FieldSet>
+        <FieldLegend variant="label">Position</FieldLegend>
+        <div className="grid grid-cols-2 gap-3">
+          <Field data-invalid={invalid}>
+            <FieldLabel htmlFor={`${id}-row`}>{words.row}</FieldLabel>
+            <Input
+              id={`${id}-row`}
+              value={row}
+              maxLength={4}
+              autoComplete="off"
+              aria-invalid={invalid}
+              onChange={(event) => {
+                setRow(event.target.value);
+              }}
+            />
+          </Field>
+          <Field data-invalid={invalid}>
+            <FieldLabel htmlFor={`${id}-number`}>{words.number}</FieldLabel>
+            <Input
+              id={`${id}-number`}
+              value={column}
+              inputMode="numeric"
+              autoComplete="off"
+              aria-invalid={invalid}
+              onChange={(event) => {
+                setColumn(event.target.value);
+              }}
+            />
+          </Field>
+        </div>
+        {invalid ? <FieldError>{coordinateHint(words)}</FieldError> : null}
+        <Button
+          type="submit"
+          variant="outline"
+          className="w-fit"
+          disabled={pending || invalid || unchanged}
+        >
+          {pending ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <HugeiconsIcon icon={Location01Icon} strokeWidth={2} data-icon="inline-start" />
+          )}
+          Save position
+        </Button>
+      </FieldSet>
+    </form>
   );
 }

@@ -8,10 +8,11 @@
  */
 import "server-only";
 
-import { defineConsumer, defineService } from "@foodos/core";
+import { defineConsumer, defineService, eventRowKey, settleCommand } from "@foodos/core";
+import { closeDatabases } from "@foodos/db";
 import { env } from "@foodos/env";
 import { queueGroup } from "@foodos/registry";
-import { closeConnection, consume, serveRpc } from "@foodos/transport";
+import { consume, installShutdown, onShutdown, serveRpc } from "@foodos/transport";
 
 import { handlers } from "./handlers";
 import { project } from "./projector";
@@ -28,16 +29,16 @@ async function main() {
         queue: queueGroup("insights"),
         handler: (raw, subject) => runtime.handle(raw, subject),
         unreadable: runtime.unreadable,
+        overloaded: (raw) => runtime.overloaded(raw),
       });
     } else {
-      void consume({
+      await consume({
         stream: "CMD",
         durable: `insights-${route.resource}-${route.operation}`,
         filterSubject: route.subject,
-        handler: async (raw, subject) => {
-          const reply = await runtime.handle(raw, subject);
-          if (!reply.ok) throw new Error(reply.error.message);
-        },
+        // Commands keep the stream's order (concurrency 1): their handlers dedupe by
+        // check-then-skip, which a twin running beside them would race.
+        handler: async (raw, subject) => settleCommand(await runtime.handle(raw, subject)),
       });
     }
     console.info(`[insights] serving ${route.subject} (${route.transport})`);
@@ -48,10 +49,18 @@ async function main() {
    * defineConsumer so the envelope signature is verified before anything is written - an
    * unsigned event could otherwise put a restaurant nobody owns into the marketplace index.
    */
-  void consume({
+  await consume({
     stream: "EVT",
     durable: "insights-projector",
     filterSubject: "evt.>",
+    /**
+     * Rows in parallel, each row in order. A projection re-reads the row it was told about,
+     * so two events for one order running side by side could land the older read last and
+     * leave the report a step behind; keyed on the row, they cannot, while events about
+     * different rows no longer wait on each other's downstream reads.
+     */
+    concurrency: 4,
+    orderingKey: (raw) => eventRowKey(raw),
     handler: defineConsumer({ secret }, async ({ meta, payload }) => {
       await project(meta, payload);
     }),
@@ -64,5 +73,9 @@ main().catch((error) => {
   process.exit(1);
 });
 
-process.on("SIGINT", () => void closeConnection().then(() => process.exit(0)));
-process.on("SIGTERM", () => void closeConnection().then(() => process.exit(0)));
+/**
+ * SIGTERM drains every subscription and consumer, waits for their in-flight work, then
+ * closes the database pool and the bus. See packages/transport/src/lifecycle.ts.
+ */
+onShutdown(closeDatabases);
+installShutdown();
