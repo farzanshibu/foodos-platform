@@ -32,7 +32,6 @@ import {
 import {
   can,
   type OperationOf,
-  permissionsFor,
   type ResourceKey,
   rpcSubject,
   ruleFor,
@@ -40,6 +39,7 @@ import {
 } from "@foodos/registry";
 import { rpcRequest } from "@foodos/transport";
 
+import { grantPermissions } from "./grant";
 import type { ServiceContext } from "./service";
 
 /** Left for the caller to finish its own reply in. Never let a downstream call eat it all. */
@@ -74,7 +74,7 @@ export async function serviceCall<K extends ResourceKey, O extends OperationOf<K
    * never becomes bytes on the bus.
    */
   const stations = ctx.stations ?? [];
-  if (!can([...permissionsFor({ role: ctx.role, stations })], resource, operation)) {
+  if (!can(grantPermissions({ role: ctx.role, stations }), resource, operation)) {
     throw new ServiceError(
       "PERMISSION_DENIED",
       `A ${ctx.role} request cannot reach ${resource}.${String(operation)}.`,

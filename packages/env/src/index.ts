@@ -28,6 +28,34 @@ function optional(name: string): string | null {
 }
 
 /**
+ * A whole number, or `fallback` when the variable is unset. A value that is set but is not a
+ * whole number at or above `min` fails at boot: `Number("15s")` is NaN, and NaN handed to a
+ * timer or a pool size does not fail - it silently means "immediately" or "unbounded".
+ */
+function integer(name: string, fallback: number, min = 0): number {
+  const raw = optional(name);
+  if (raw === null) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min) {
+    throw new Error(`${name} must be a whole number of at least ${String(min)}; got "${raw}".`);
+  }
+  return value;
+}
+
+/**
+ * A platform that freezes, recycles or multiplies the process between requests, as opposed to
+ * a long-lived Node server. Read from the variables each platform sets on its own runtime, so
+ * nobody has to remember to declare it.
+ */
+function isServerless(): boolean {
+  return (
+    optional("VERCEL") !== null ||
+    optional("AWS_LAMBDA_FUNCTION_NAME") !== null ||
+    optional("NETLIFY") !== null
+  );
+}
+
+/**
  * The shortest secret worth calling one. 32 bytes of base64 is 44 characters; 32 is the
  * floor rather than the target, so a hand-typed passphrase is refused without rejecting a
  * legitimate key that happens to be encoded differently.
@@ -156,7 +184,11 @@ export const env = {
    */
   natsNkeySeed: (): string | null => {
     const seed = optional("NATS_NKEY_SEED");
-    if (seed === null && optional("NATS_CREDS") === null && process.env["NODE_ENV"] === "production") {
+    if (
+      seed === null &&
+      optional("NATS_CREDS") === null &&
+      process.env["NODE_ENV"] === "production"
+    ) {
       throw new Error(
         "Missing NATS_NKEY_SEED or NATS_CREDS. The bus authenticates; see infra/nats/RUNBOOK.md.",
       );
@@ -168,6 +200,42 @@ export const env = {
    * with a signed user JWT instead of a seed in a server-side config. Wins over a seed.
    */
   natsCreds: (): string | null => optional("NATS_CREDS"),
+  /**
+   * How long the shared bus connection may sit unused before it is given back; 0 keeps it
+   * for the life of the process.
+   *
+   * The default depends on the runtime, because the right answer does. A long-lived Node
+   * process - every service, and the gateway under `next start` - keeps its connection:
+   * closing it after a quiet spell buys nothing and makes the first request after every
+   * pause pay a reconnect and an auth handshake. A serverless instance gives it back after
+   * fifteen seconds, because each instance opens its own and a hosted bus caps connections
+   * account-wide. Set explicitly to override either way.
+   */
+  natsIdleCloseMs: (): number => integer("NATS_IDLE_CLOSE_MS", isServerless() ? 15_000 : 0),
+  /**
+   * How many rpc requests one service runs at once. Past it, requests wait in a short queue
+   * (four times this), and past that they are refused with SERVICE_UNAVAILABLE immediately
+   * rather than piling onto a database pool nobody can drain before the caller times out.
+   */
+  rpcConcurrency: (): number => integer("SERVICE_RPC_CONCURRENCY", 64, 1),
+  /**
+   * How long a stopping process waits for work already in flight - rpc replies, consumer
+   * acks - before it closes its connections anyway. Kept under the 30 seconds most
+   * orchestrators allow between SIGTERM and SIGKILL.
+   */
+  shutdownGraceMs: (): number => integer("SHUTDOWN_GRACE_MS", 15_000),
+  /**
+   * Connections per database pool. One pool per DATABASE_URL per process, so the services
+   * host that runs every service in one process shares this many between all of them.
+   */
+  databasePoolMax: (): number => integer("DATABASE_POOL_MAX", 10, 1),
+  /** The port the services host listens on for health, readiness and the bus bridge. */
+  httpPort: (): number => integer("PORT", 10_000, 1),
+  /**
+   * Short links for printed material, read by next.config.ts at build time:
+   * "pvr=q_AbC123,cafe=q_XyZ789". Empty when unset.
+   */
+  shortLinks: (): string => optional("SHORT_LINKS") ?? "",
   /** Browser-safe. Anything shipped to the client must call this one. */
   publicAppUrl,
   /** Browser-safe. */

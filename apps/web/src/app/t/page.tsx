@@ -9,8 +9,6 @@
 import { MenuBoard } from "@/features/table/menu-board";
 import { api } from "@/trpc/server";
 
-export const dynamic = "force-dynamic";
-
 export default async function TableMenuPage() {
   const session = await api.qrSession.current({});
   const menuId = session.context.menuId;

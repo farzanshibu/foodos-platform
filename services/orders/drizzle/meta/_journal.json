@@ -15,6 +15,34 @@
       "when": 1787431121749,
       "tag": "0001_glorious_nico_minoru",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797539014299,
+      "tag": "0002_bright_firebird",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797571656059,
+      "tag": "0003_smiling_slipstream",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797578095471,
+      "tag": "0004_normalise_guest_phone",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797578096049,
+      "tag": "0005_order_place_kind_ticket_counter",
+      "breakpoints": true
     }
   ]
 }

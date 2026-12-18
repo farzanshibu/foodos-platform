@@ -1,5 +1,6 @@
 /**
- * SOT: qr-token, token-generation, token-alphabet, qr-render, qr-encoder, reed-solomon
+ * SOT: qr-token, token-generation, token-alphabet, qr-render, qr-encoder, reed-solomon,
+ *      qr-sheet-render
  * WHAT   How a public QR token is made, and how that token becomes a printed square a phone
  *        can actually read: a byte-mode QR encoder written out in full, and the SVG around it.
  * WHY    The token is the whole security model of the QR: it is the only thing in the code,
@@ -31,6 +32,8 @@
 import "server-only";
 
 import { randomInt } from "node:crypto";
+
+import { QR_SHEET, qrSheetLayout } from "@foodos/contracts";
 
 /** No 0/O, no 1/I/L. Somebody will type this off a table tent. */
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -765,6 +768,51 @@ export function renderQrSvg(args: { url: string; sizeMm: number; label: string |
     label,
     "</svg>",
   ].join("");
+}
+
+/**
+ * Many codes on one A4 sheet, each in its own cell with its label under it and a faint dashed
+ * cut guide around it - a screen's seat codes printed on paper, not one dialog per seat.
+ *
+ * The grid is the contract's `qrSheetLayout`, so the browser that split the codes into sheets
+ * and this file that draws them agree on how many fit. Each code inside its cell is drawn
+ * exactly as `renderQrSvg` draws one alone - same module size, same quiet zone - and centred,
+ * because the cell is sized for the widest quiet zone any code could need.
+ */
+export function renderQrSheetSvg(args: {
+  sizeMm: number;
+  codes: ReadonlyArray<{ url: string; label: string | null }>;
+}): string {
+  const layout = qrSheetLayout(args.sizeMm);
+  const left = (QR_SHEET.widthMm - layout.columns * layout.cellWidthMm) / 2;
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${mm(QR_SHEET.widthMm)}mm" height="${mm(QR_SHEET.heightMm)}mm" viewBox="0 0 ${mm(QR_SHEET.widthMm)} ${mm(QR_SHEET.heightMm)}">`,
+    `<rect width="${mm(QR_SHEET.widthMm)}" height="${mm(QR_SHEET.heightMm)}" fill="#fff"/>`,
+  ];
+
+  args.codes.slice(0, layout.perSheet).forEach((code, index) => {
+    const x = left + (index % layout.columns) * layout.cellWidthMm;
+    const y = QR_SHEET.marginMm + Math.floor(index / layout.columns) * layout.cellHeightMm;
+    const symbol = encodeQr(code.url);
+    const moduleMm = mmRound(args.sizeMm / symbol.size);
+    const quietZoneMm = mmCeil(Math.max(4, args.sizeMm * 0.1, moduleMm * 4));
+    const outerMm = args.sizeMm + quietZoneMm * 2;
+    const inset = Math.max(0, (layout.cellWidthMm - outerMm) / 2);
+    parts.push(
+      `<rect x="${mm(x)}" y="${mm(y)}" width="${mm(layout.cellWidthMm)}" height="${mm(layout.cellHeightMm)}" fill="none" stroke="#bbb" stroke-width="0.2" stroke-dasharray="1 1"/>`,
+      `<g transform="translate(${mm(x + inset + quietZoneMm)} ${mm(y + inset + quietZoneMm)}) scale(${mm(moduleMm)})">`,
+      `<path d="${modulePath(symbol.rows)}" fill="#000"/>`,
+      "</g>",
+    );
+    if (code.label !== null) {
+      parts.push(
+        `<text x="${mm(x + layout.cellWidthMm / 2)}" y="${mm(y + inset + outerMm + 6)}" font-size="4" text-anchor="middle" fill="#000">${escapeXml(code.label)}</text>`,
+      );
+    }
+  });
+
+  parts.push("</svg>");
+  return parts.join("");
 }
 
 function escapeXml(value: string): string {

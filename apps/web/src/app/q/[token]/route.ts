@@ -21,9 +21,6 @@ import { type NextRequest, NextResponse } from "next/server";
 import { GUEST_COOKIE, GUEST_TICKET_TTL_MS } from "@/gateway/guest-session";
 import { resolveScan } from "@/gateway/public-call";
 
-/** The bus speaks TCP, which the edge runtime cannot. */
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
 /** Long enough for an idle services host to start, which is the one slow thing a scan can meet. */
 export const maxDuration = 60;
 

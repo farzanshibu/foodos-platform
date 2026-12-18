@@ -8,6 +8,10 @@
  *        key ("free"), not the label the registry gives it.
  * HOW    `locked` is validated with `isResourceKey` before it indexes anything: it arrives
  *        in a URL, so it is attacker-controlled input until the registry recognises it.
+ * HOW    Read top to bottom it answers, in order: why am I here (the locked resource's own
+ *        upsell), what can I try (the trial), how close am I to my limits (usage), and what
+ *        else is there (plans). The heading is the registry's nav label for billing, so it
+ *        reads the same as the sidebar row and the breadcrumb.
  * WHERE  apps/web/src/app/(dashboard)/layout.tsx, apps/web/src/features/billing/plan-table.tsx
  * NOTE   biome.json turns complexity/useLiteralKeys off for every page under app. Next
  *        types searchParams as an index signature, and `noPropertyAccessFromIndexSignature`
@@ -16,12 +20,17 @@
  *        the reason lives here.
  */
 import { checkResourceAccess, isResourceKey, PLANS, usageRows } from "@foodos/registry";
-import { Alert } from "@foodos/ui/alert";
-import { Card, CardContent } from "@foodos/ui/card";
+import { Alert, AlertDescription, AlertTitle } from "@foodos/ui/alert";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@foodos/ui/card";
+import { PlanBadge } from "@foodos/ui/plan-badge";
 import { UpgradePrompt } from "@foodos/ui/upgrade-prompt";
 import { UsageMeter } from "@foodos/ui/usage-meter";
+import { GiftIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 
+import { navLabel } from "@/components/nav-links";
 import { PlanTable } from "@/features/billing/plan-table";
+import { PageShell } from "@/features/manage/page-shell";
 import { api } from "@/trpc/server";
 
 export default async function BillingPage({
@@ -41,54 +50,56 @@ export default async function BillingPage({
     locked === null
       ? null
       : checkResourceAccess({ resource: locked, entitlements: overview.entitlements });
+  const plan = overview.entitlements.plan;
 
   return (
-    <div className="space-y-8">
-      <header className="space-y-1">
-        <h1 className="font-semibold text-foreground text-xl tracking-[-0.015em]">Billing</h1>
-        <p className="text-muted-foreground text-sm">
-          You are on the {PLANS[overview.entitlements.plan].label} plan.
-        </p>
-      </header>
-
+    <PageShell
+      title={navLabel("billing", "Billing")}
+      description={`You are on the ${PLANS[plan].label} plan.`}
+      action={<PlanBadge plan={plan} />}
+    >
       {denial !== null && !denial.allowed ? <UpgradePrompt decision={denial} /> : null}
 
       {/* Honest trials: offered only while the provider's history says this org never had
           one, and only when there is a plan to trial. The copy names the plan and length
           the registry declared - never a number invented here. */}
       {overview.trial.eligible && overview.trial.days !== null ? (
-        <Alert tone="info" title="Try a plan before you pay for it">
-          Every paid plan below can be trialled free for {String(overview.trial.days)} days. It
-          converts to that plan, not a tier above.
+        <Alert variant="info">
+          <HugeiconsIcon icon={GiftIcon} strokeWidth={2} />
+          <AlertTitle>Try a plan before you pay for it</AlertTitle>
+          <AlertDescription>
+            Every paid plan below can be trialled free for {String(overview.trial.days)} days. It
+            converts to that plan, not a tier above.
+          </AlertDescription>
         </Alert>
       ) : null}
 
       {/* Only what this plan caps, or what the org has actually used. The full catalogue
-          of forty resources is what the comparison table below is for; repeating it here as
-          forty "0 used" rows hides the two that matter. */}
-      <section className="space-y-3">
-        <h2 className="font-medium text-base">Usage</h2>
-        {rows.length === 0 ? (
-          /* Unlimited on every capped resource and nothing used yet. An empty card would
-             read as a failure to load, so the plan says its own good news instead. */
-          <Card>
-            <CardContent className="text-muted-foreground text-sm">
-              Nothing on the {PLANS[overview.entitlements.plan].label} plan is capped, so there is
-              no allowance to watch here.
-            </CardContent>
-          </Card>
-        ) : (
-          <Card>
-            <CardContent className="grid gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
-              {rows.map((row) => (
-                <UsageMeter key={row.resource} resource={row.resource} />
-              ))}
-            </CardContent>
-          </Card>
+          of forty resources is what the plan comparison is for; repeating it here as forty
+          "0 used" rows hides the two that matter. */}
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h2>Usage</h2>
+          </CardTitle>
+          <CardDescription>
+            {rows.length === 0
+              ? /* Unlimited on every capped resource and nothing used yet. An empty card
+                   would read as a failure to load, so the plan says its own good news. */
+                `Nothing on the ${PLANS[plan].label} plan is capped, so there is no allowance to watch here.`
+              : "What your plan caps, and how much of it is in use."}
+          </CardDescription>
+        </CardHeader>
+        {rows.length === 0 ? null : (
+          <CardContent className="grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+            {rows.map((row) => (
+              <UsageMeter key={row.resource} resource={row.resource} />
+            ))}
+          </CardContent>
         )}
-      </section>
+      </Card>
 
-      <PlanTable current={overview.entitlements.plan} />
-    </div>
+      <PlanTable current={plan} />
+    </PageShell>
   );
 }

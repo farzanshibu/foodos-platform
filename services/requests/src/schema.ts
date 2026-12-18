@@ -61,6 +61,12 @@ export const serviceRequest = pgTable(
     branchId: text("branch_id").notNull(),
     placeId: text("place_id"),
     placeLabel: text("place_label"),
+    /**
+     * "table" or "seat", copied from the QR session with the label, so the console can say
+     * "Seat J12" rather than calling a cinema seat a table. Null on rows written before it
+     * was kept, and on requests staff made with no place at all.
+     */
+    placeKind: text("place_kind"),
     requestTypeId: text("request_type_id")
       .notNull()
       .references(() => requestType.id),
@@ -96,6 +102,21 @@ export const serviceRequest = pgTable(
     index("req_request_place_idx").on(table.placeId, table.submittedAt),
     index("req_request_type_idx").on(table.requestTypeId, table.submittedAt),
     index("req_request_session_idx").on(table.sessionId, table.submittedAt),
+    /**
+     * A branch's requests newest first - the console list and its "completed today" bucket.
+     * The status index above narrows to a status but cannot hand rows back in time order, so
+     * every page sorted the branch's whole history first.
+     */
+    index("req_request_branch_submitted_idx").on(
+      table.organizationId,
+      table.branchId,
+      table.submittedAt,
+    ),
+    /**
+     * The anti-spam check run on every new request: is this table already waiting on one of
+     * this type? Answered from the index rather than from the table's full history.
+     */
+    index("req_request_place_open_idx").on(table.placeId, table.requestTypeId, table.status),
   ],
 );
 

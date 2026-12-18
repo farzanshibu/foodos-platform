@@ -1,0 +1,2 @@
+CREATE INDEX "req_request_branch_submitted_idx" ON "req_request" USING btree ("organization_id","branch_id","submitted_at");--> statement-breakpoint
+CREATE INDEX "req_request_place_open_idx" ON "req_request" USING btree ("place_id","request_type_id","status");

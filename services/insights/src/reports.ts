@@ -6,6 +6,10 @@
  *        order slow, and it is why the service boundary survives having a reporting surface.
  * HOW    Every report answers with its own shape rather than a bag of numbers, so a chart
  *        parses a known object instead of hoping the right keys are present.
+ * NOTE   A tip is never revenue. It is the staff's money passing through the bill, so every
+ *        figure here that reads an order's total reads it through `revenueOf`, which takes
+ *        the tip back out. Gross and net were already built from the subtotal and never saw
+ *        it; this keeps the series, the averages and the QR revenue saying the same thing.
  * WHERE  services/insights/src/insights.service.ts
  */
 import "server-only";
@@ -34,6 +38,11 @@ function bucketOf(at: Date, granularity: ReportInput["granularity"]): Date {
   }
   bucket.setDate(1);
   return bucket;
+}
+
+/** What an order brought the restaurant: everything the diner paid except the tip. */
+function revenueOf(row: Pick<OrderFactRow, "totalPaise" | "tipPaise">): number {
+  return Math.max(0, row.totalPaise - row.tipPaise);
 }
 
 function seriesOf(
@@ -140,7 +149,7 @@ function salesReport(
     discountsPaise: discounts,
     taxPaise: tax,
     refundsPaise: refunds,
-    series: seriesOf(paid, granularity, (row) => row.totalPaise),
+    series: seriesOf(paid, granularity, revenueOf),
   };
 }
 
@@ -161,7 +170,7 @@ function orderReport(
     averageOrderPaise:
       completed.length === 0
         ? 0
-        : Math.round(completed.reduce((sum, row) => sum + row.totalPaise, 0) / completed.length),
+        : Math.round(completed.reduce((sum, row) => sum + revenueOf(row), 0) / completed.length),
     byType: [...byType.entries()].map(([orderType, count]) => ({ orderType, count })),
     series: seriesOf(orders, granularity, () => 1),
   };
@@ -245,7 +254,7 @@ async function qrReport(
   const orders = await factService.orders(scope);
   const scans = counts.get("qr_scanned") ?? 0;
   const qrOrders = orders.filter((row) => row.source === "qr");
-  const revenue = qrOrders.reduce((sum, row) => sum + row.totalPaise, 0);
+  const revenue = qrOrders.reduce((sum, row) => sum + revenueOf(row), 0);
 
   return {
     report: "qr",

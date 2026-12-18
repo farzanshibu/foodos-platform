@@ -1,5 +1,5 @@
 /**
- * SOT: table-cart-provider, shared-basket-client, join-table, line-ops-client
+ * SOT: table-cart-provider, shared-basket-client, join-table, line-ops-client, basket-counts
  * WHAT   One basket API for both kinds of guest: somebody sitting at a table sharing a basket
  *        with the people around them, and somebody who has not been seated yet.
  * WHY    The two are genuinely different - one lives on the server because three phones write
@@ -7,11 +7,13 @@
  *        screen that adds a dish would otherwise have to know which it is dealing with.
  * HOW    Seated, every change is a line-level mutation and the server is the truth; a live
  *        nudge says when to re-read. Unseated, it is the local store exactly as before. The
- *        surface is the same either way, so a menu screen just calls `add`.
+ *        surface is the same either way, so a menu screen just calls `add`, and the tab bar
+ *        and the menu read their counts from `useBasketEntries` without knowing which it is.
  * NOTE   Mounted ONCE, in the guest layout. Every screen reads the same instance through
  *        context rather than running its own copy - two instances would each try to sit down,
  *        and one person would arrive at the table as two members with two different names.
- * WHERE  use-cart-stream.ts, cart-store.ts, apps/web/src/features/table/item-sheet.tsx
+ * WHERE  use-cart-stream.ts, cart-store.ts, apps/web/src/features/table/item-sheet.tsx,
+ *        guest-nav.tsx, menu-board.tsx
  */
 "use client";
 
@@ -225,4 +227,36 @@ export function useTableCart(): TableCart {
     throw new Error("useTableCart must be used inside a TableCartProvider.");
   }
   return value;
+}
+
+/* ── What is in it, for the counts ───────────────────────────────────────── */
+
+export type BasketEntry = {
+  readonly kind: "item" | "combo";
+  /** The dish, for an item line. A combo is many dishes, so it names none. */
+  readonly itemId: string | null;
+  readonly quantity: number;
+};
+
+/**
+ * The basket's lines as counts, from whichever basket this phone is using: the shared one
+ * once the server says so, otherwise the local one - and only after storage has rehydrated,
+ * so a badge never reads 0 for a frame and then jumps. No prices here; those stay the
+ * server's.
+ */
+export function useBasketEntries(): readonly BasketEntry[] {
+  const table = useTableCart();
+  const localLines = useCartStore((state) => state.lines);
+  const hasHydrated = useCartStore((state) => state.hasHydrated);
+  const source = table.isShared ? (table.priced?.lines ?? []) : hasHydrated ? localLines : [];
+  return source.map((line) => ({
+    kind: line.kind,
+    itemId: line.kind === "item" ? line.itemId : null,
+    quantity: line.quantity,
+  }));
+}
+
+/** How many things, for a badge: three naans are three, not one line. */
+export function basketCount(entries: readonly BasketEntry[]): number {
+  return entries.reduce((total, entry) => total + entry.quantity, 0);
 }

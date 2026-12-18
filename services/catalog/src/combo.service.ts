@@ -11,11 +11,63 @@ import "server-only";
 
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 
-import { db } from "./db";
+import { db, type Executor, type Tx } from "./db";
 import type { ComboDef, ComboGroupDef, PricedItemRef } from "./pricing";
 import { combo, comboGroup, comboGroupItem, menuItem, menuItemVariant } from "./schema";
 
 type Scope = { organizationId: string };
+
+/** One pick-group as the editor sends it, already normalised by the handler. */
+type GroupWrite = {
+  name: string;
+  minSelections: number;
+  maxSelections: number | null;
+  sortOrder: number;
+  items: ReadonlyArray<{ itemId: string; variantId: string | null; sortOrder: number }>;
+};
+
+/**
+ * Groups and their members, replaced as a set: a partial edit is a combo nobody can price.
+ * Takes a transaction, never the pool - the delete and the two inserts are one fact, and a
+ * failure between them used to leave a combo with its old groups gone and no new ones.
+ * Every group is one insert and every member another, rather than two statements per group.
+ */
+async function writeGroups(
+  tx: Tx,
+  args: Scope & { comboId: string; groups: readonly GroupWrite[] },
+) {
+  await tx
+    .delete(comboGroup)
+    .where(
+      and(eq(comboGroup.organizationId, args.organizationId), eq(comboGroup.comboId, args.comboId)),
+    );
+  if (args.groups.length === 0) return;
+
+  const planned = args.groups.map((group) => ({ group, id: crypto.randomUUID() }));
+  await tx.insert(comboGroup).values(
+    planned.map(({ group, id }) => ({
+      id,
+      organizationId: args.organizationId,
+      comboId: args.comboId,
+      name: group.name,
+      minSelections: group.minSelections,
+      maxSelections: group.maxSelections,
+      sortOrder: group.sortOrder,
+    })),
+  );
+
+  const members = planned.flatMap(({ group, id }) =>
+    group.items.map((entry) => ({
+      id: crypto.randomUUID(),
+      organizationId: args.organizationId,
+      groupId: id,
+      itemId: entry.itemId,
+      variantId: entry.variantId,
+      sortOrder: entry.sortOrder,
+    })),
+  );
+  if (members.length > 0) await tx.insert(comboGroupItem).values(members);
+}
 
 export const comboService = {
   async list(
@@ -56,13 +108,25 @@ export const comboService = {
     return row ?? null;
   },
 
-  async create(values: typeof combo.$inferInsert) {
-    const [row] = await db.insert(combo).values(values).returning();
+  /** Several combos in one query, for a basket that holds more than one. */
+  byIds(args: Scope & { ids: readonly string[] }) {
+    if (args.ids.length === 0) return Promise.resolve([]);
+    return db
+      .select()
+      .from(combo)
+      .where(and(eq(combo.organizationId, args.organizationId), inArray(combo.id, [...args.ids])));
+  },
+
+  async create(values: typeof combo.$inferInsert, run: Executor = db) {
+    const [row] = await run.insert(combo).values(values).returning();
     return row ?? null;
   },
 
-  async update(args: Scope & { id: string; patch: Partial<typeof combo.$inferInsert> }) {
-    const [row] = await db
+  async update(
+    args: Scope & { id: string; patch: Partial<typeof combo.$inferInsert> },
+    run: Executor = db,
+  ) {
+    const [row] = await run
       .update(combo)
       .set({ ...args.patch, updatedAt: new Date() })
       .where(and(eq(combo.organizationId, args.organizationId), eq(combo.id, args.id)))
@@ -78,50 +142,37 @@ export const comboService = {
     return row ?? null;
   },
 
-  /** Groups and their members, replaced as a set: a partial edit is a combo nobody can price. */
-  async replaceGroups(
+  /** A combo and its groups, together or not at all: a combo with no groups prices nothing. */
+  createWithGroups(values: typeof combo.$inferInsert, groups: readonly GroupWrite[]) {
+    return db.transaction(async (tx) => {
+      const row = await comboService.create(values, tx);
+      if (row === null) return null;
+      await writeGroups(tx, { organizationId: row.organizationId, comboId: row.id, groups });
+      return row;
+    });
+  },
+
+  /**
+   * The combo's own fields and, when given, its whole group set, in one transaction. Without
+   * it a rejected group insert left the new price on a combo whose groups had been deleted.
+   */
+  updateWithGroups(
     args: Scope & {
-      comboId: string;
-      groups: ReadonlyArray<{
-        name: string;
-        minSelections: number;
-        maxSelections: number | null;
-        sortOrder: number;
-        items: ReadonlyArray<{ itemId: string; variantId: string | null; sortOrder: number }>;
-      }>;
+      id: string;
+      patch: Partial<typeof combo.$inferInsert>;
+      groups?: readonly GroupWrite[];
     },
   ) {
-    await db
-      .delete(comboGroup)
-      .where(
-        and(
-          eq(comboGroup.organizationId, args.organizationId),
-          eq(comboGroup.comboId, args.comboId),
-        ),
-      );
-    for (const group of args.groups) {
-      const groupId = crypto.randomUUID();
-      await db.insert(comboGroup).values({
-        id: groupId,
+    return db.transaction(async (tx) => {
+      const row = await comboService.update(args, tx);
+      if (row === null || args.groups === undefined) return row;
+      await writeGroups(tx, {
         organizationId: args.organizationId,
-        comboId: args.comboId,
-        name: group.name,
-        minSelections: group.minSelections,
-        maxSelections: group.maxSelections,
-        sortOrder: group.sortOrder,
+        comboId: row.id,
+        groups: args.groups,
       });
-      if (group.items.length === 0) continue;
-      await db.insert(comboGroupItem).values(
-        group.items.map((entry) => ({
-          id: crypto.randomUUID(),
-          organizationId: args.organizationId,
-          groupId,
-          itemId: entry.itemId,
-          variantId: entry.variantId,
-          sortOrder: entry.sortOrder,
-        })),
-      );
-    }
+      return row;
+    });
   },
 
   /**

@@ -32,7 +32,17 @@ export async function ensureStreams(): Promise<string[]> {
     try {
       await manager.streams.add(config);
       applied.push(`created ${stream.name}`);
-    } catch {
+    } catch (addError) {
+      /**
+       * Only an existing stream is updated. Any other refusal - "insufficient storage
+       * resources", a permissions violation - used to fall through to `update`, which then
+       * failed with "stream not found" and buried the reason the create was refused.
+       */
+      const exists = await manager.streams.info(stream.name).then(
+        () => true,
+        () => false,
+      );
+      if (!exists) throw addError;
       await manager.streams.update(stream.name, config);
       applied.push(`updated ${stream.name}`);
     }

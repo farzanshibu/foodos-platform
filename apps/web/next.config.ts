@@ -1,3 +1,4 @@
+import { env } from "@foodos/env";
 import type { NextConfig } from "next";
 
 /**
@@ -7,23 +8,38 @@ import type { NextConfig } from "next";
  * Read at build time, which is fine: changing a link is a deploy.
  */
 function shortLinks(): { source: string; destination: string; permanent: false }[] {
-  return (process.env["SHORT_LINKS"] ?? "")
+  return env
+    .shortLinks()
     .split(",")
     .map((pair) => pair.trim().split("="))
     .filter(
       (pair): pair is [string, string] =>
-        pair.length === 2 && /^[a-z0-9-]+$/.test(pair[0] ?? "") && /^q_[A-Za-z0-9]+$/.test(pair[1] ?? ""),
+        pair.length === 2 &&
+        /^[a-z0-9-]+$/.test(pair[0] ?? "") &&
+        /^q_[A-Za-z0-9]+$/.test(pair[1] ?? ""),
     )
     .map(([slug, token]) => ({ source: `/${slug}`, destination: `/q/${token}`, permanent: false }));
 }
 
 const nextConfig: NextConfig = {
   typedRoutes: true,
-  async redirects() {
-    return shortLinks();
+  redirects: () => Promise.resolve(shortLinks()),
+  /**
+   * Cache Components: every route prerenders its static frame (the skeleton shells in
+   * components/dashboard-skeleton.tsx and features/table/guest-skeleton.tsx) and streams the
+   * request-bound part behind Suspense. Nothing tenant-scoped is cached: data still flows
+   * through the gateway per request, signed per org. Partial Prefetching makes a Link
+   * prefetch exactly that static App Shell, so navigation paints instantly.
+   */
+  cacheComponents: true,
+  partialPrefetching: true,
+  // Automatic memoization: components and hooks re-render only when what they read changes,
+  // without hand-written useMemo/useCallback drifting out of date.
+  reactCompiler: true,
+  experimental: {
+    // Only the icons and primitives actually used ship to the browser, not the whole set.
+    optimizePackageImports: ["@hugeicons/core-free-icons", "@hugeicons/react", "@ui-sdk/react"],
   },
-  // Only the icons actually used ship to the browser, not the whole set.
-  experimental: { optimizePackageImports: ["lucide-react"] },
   transpilePackages: [
     "@foodos/registry",
     "@foodos/contracts",

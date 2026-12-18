@@ -254,6 +254,13 @@ export type NavEntry = {
   readonly label: string;
   readonly order: number;
   readonly group?: string;
+  /**
+   * The stations whose people start their shift on this page. A cook signs in to the kitchen
+   * display and a cashier to the order console, rather than every member landing on the same
+   * page and hunting for theirs. Read by `homeFor`; a station no entry claims starts on the
+   * overview, and one claimed twice is refused while the registry loads.
+   */
+  readonly homeOf?: readonly Station[];
 };
 
 export type ResourceDefinition = {
@@ -297,8 +304,8 @@ export type ResourceDefinition = {
   /**
    * Whether this resource's owner reads the event stream rather than only writing to it.
    *
-   * Three services do: the audit trail, the Autumn meter, and the analytics projector. Each
-   * one needs JetStream consumer permissions on EVT in `infra/nats/auth.conf`, and a service
+   * The audit trail, the Autumn meter, the analytics projector and the crm visit counter do,
+   * and each one needs JetStream consumer permissions on EVT in `infra/nats/auth.conf`, and a service
    * that does not get them dies at boot with `Permissions Violation for Publish to
    * "$JS.API.CONSUMER.INFO.EVT.<durable>"`. That list used to be written out by hand in the
    * auth generator, naming two of the three - so the third crashed on every start, and the

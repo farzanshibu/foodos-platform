@@ -13,31 +13,34 @@
  *        page reachable by anybody is not where it gets disclosed.
  * HOW    Rendered by the page, not thrown: a throw would reach (dashboard)/error.tsx, which
  *        exists for a service that did not answer and says so. This did answer, and the
- *        answer was no.
+ *        answer was no. A server component: an empty state pointing at the navigation that is
+ *        already on screen, with nothing to hydrate.
  * WHERE  apps/web/src/app/(dashboard)/manage/platform/page.tsx
  */
-import { Card, CardContent } from "@foodos/ui/card";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@foodos/ui/empty";
+import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 
 export function PlatformClosed() {
   return (
     <div className="flex justify-center py-12" role="status">
-      <Card className="w-full max-w-md">
-        <CardContent className="space-y-3 p-8 text-center">
-          <p className="text-4xl" aria-hidden="true">
-            🛠️
-          </p>
-          <h1 className="font-semibold text-foreground text-lg">This console isn&apos;t yours</h1>
-          <p className="text-muted-foreground text-sm">
+      <Empty className="max-w-lg border">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <HugeiconsIcon icon={SquareLock02Icon} strokeWidth={2} />
+          </EmptyMedia>
+          <EmptyTitle>This console isn&apos;t yours</EmptyTitle>
+          <EmptyDescription>
             It reads across every organisation on this deployment, so it answers to the one
             organisation that runs the deployment rather than to any role. Yours is not that
             organisation.
-          </p>
-          <p className="text-muted-foreground text-sm">
+          </EmptyDescription>
+          <EmptyDescription>
             Nothing is wrong with your account and nothing was changed. Everything your organisation
             can do is in the navigation around this panel.
-          </p>
-        </CardContent>
-      </Card>
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     </div>
   );
 }

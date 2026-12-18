@@ -637,6 +637,7 @@ export const menuModifierContract = {
 /* ── Combos ──────────────────────────────────────────────────────────────── */
 
 export const COMBO_PRICING_MODES = ["flat_rate", "flat_percentage"] as const;
+export type ComboPricingMode = (typeof COMBO_PRICING_MODES)[number];
 
 export const comboGroupItemDto = z.object({
   itemId: z.string(),

@@ -1,20 +1,32 @@
 /**
- * SOT: order-handlers, order-create, order-status-transitions, order-pricing-call
- * WHAT   Business rules for placing an order and moving it through its life.
+ * SOT: order-handlers, order-create, order-status-transitions, order-pricing-call,
+ *      order-tip-total, order-serve-timing, order-move, kitchen-ticket-numbering
+ * WHAT   Business rules for placing an order, moving it to another place, and moving it
+ *        through its life.
  * WHY    The rule that matters most is what is NOT here: no price is calculated in this file
  *        and none is read from the caller. The catalogue prices the lines, over the bus, and
  *        this service stores what it was told. A price a caller can send is a price a caller
- *        can choose.
+ *        can choose. The one figure added afterwards is the tip, and the caller only picks a
+ *        percentage of it - order-rules.ts turns that into paise against the priced cart.
  * HOW    Every status change goes through assertTransition, so an illegal move is a conflict
- *        the caller is told about rather than a corrupt order nobody notices.
- * WHERE  services/catalog/src/quote.handlers.ts, services/orders/src/constants.ts
+ *        the caller is told about rather than a corrupt order nobody notices. A guest's order
+ *        must be for the place their QR session or a staff allocation puts them at, and one
+ *        held for the interval is checked against the floor service's own word that its
+ *        place is a seat - both before anything is priced, and the seat rule again whenever
+ *        staff move the order. The place's label and kind are snapshotted together, on create
+ *        and on every move, so a staff screen can say "Seat J12" rather than "Table J12".
+ * HOW    Every remote read (floor, catalogue, pricing) happens first; the local writes then go
+ *        in as one transaction - order, lines and basket together; status, ticket and its
+ *        number together - and the order row is locked while its status is decided.
+ * WHERE  services/catalog/src/quote.handlers.ts, services/orders/src/constants.ts,
+ *        services/orders/src/order-rules.ts, services/orders/src/ticket-rules.ts
  */
 import "server-only";
 
 import { type InputOf, ServiceError } from "@foodos/contracts";
 import { handlerFor, type ServiceContext, serviceCall } from "@foodos/core";
 import { env } from "@foodos/env";
-import { openCart } from "./cart.handlers";
+import { openCart, seatOf } from "./cart.handlers";
 import {
   ACTIVE_ORDER_STATUSES,
   assertTransition,
@@ -24,9 +36,25 @@ import {
   type OrderStatus,
 } from "./constants";
 import { asOrderStatus, toOrderDto, toTicketLines } from "./order.mapper";
-import { cartService, kitchenService, orderService } from "./order.service";
-import type { orderItem, orderItemModifier } from "./schema";
+import {
+  cartService,
+  inTransaction,
+  kitchenService,
+  type OrderLineRows,
+  orderService,
+} from "./order.service";
+import {
+  assertMoveKeepsTiming,
+  basketVouchesFor,
+  orderTotals,
+  type PlaceKind,
+  serveTimingFor,
+  storedPhone,
+  wrongPlace,
+} from "./order-rules";
+import type { CartRow, orderItem, orderItemModifier } from "./schema";
 import { readEntries } from "./table-party";
+import { businessDayOf, DEFAULT_BRANCH_TIME_ZONE, knownTimeZone } from "./ticket-rules";
 
 type PricedCart = Awaited<ReturnType<typeof priceLines>>;
 type ManageInput = InputOf<"order", "manage">;
@@ -50,6 +78,16 @@ function priceLines(ctx: ServiceContext, input: InputOf<"quote", "read">) {
   });
 }
 
+function readBranch(ctx: ServiceContext, branchId: string) {
+  return serviceCall({
+    ctx,
+    resource: "branch",
+    operation: "read",
+    input: { id: branchId, limit: 1, cursor: null },
+    secret: env.envelopeSecret(),
+  });
+}
+
 /**
  * Which restaurant a branch belongs to. Asked of the catalogue rather than taken from the
  * caller, because an order that names its own restaurant is an order that can be filed under
@@ -57,47 +95,109 @@ function priceLines(ctx: ServiceContext, input: InputOf<"quote", "read">) {
  * and no menu the lines could have come from.
  */
 async function restaurantOf(ctx: ServiceContext, branchId: string): Promise<string> {
-  const found = await serviceCall({
-    ctx,
-    resource: "branch",
-    operation: "read",
-    input: { id: branchId, limit: 1, cursor: null },
-    secret: env.envelopeSecret(),
-  });
+  const found = await readBranch(ctx, branchId);
   const [branch] = found.items;
   if (branch === undefined) throw new ServiceError("NOT_FOUND", "That branch does not exist.");
   return branch.restaurantId;
 }
 
 /**
- * The table's number, snapshotted so a receipt still reads "T12" after the floor plan is
- * redrawn. Best-effort on purpose: this is a label, and a floor service having a bad minute
- * must not stop a table from ordering. The order still carries the table id either way.
+ * The branch's own timezone, which decides which morning a ticket number belongs to.
+ * Best-effort: an accept must not fail because the catalogue had a bad second, and a wrong
+ * morning for one ticket is a smaller harm than a kitchen that cannot take orders.
  */
-async function placeLabelOf(
+async function timeZoneOf(ctx: ServiceContext, branchId: string): Promise<string> {
+  try {
+    const found = await readBranch(ctx, branchId);
+    return knownTimeZone(found.items[0]?.timezone);
+  } catch (error) {
+    console.warn("[orders] could not read the branch timezone for the ticket number", error);
+    return DEFAULT_BRANCH_TIME_ZONE;
+  }
+}
+
+type PlaceFacts = { label: string; kind: PlaceKind };
+
+async function readPlace(ctx: ServiceContext, placeId: string): Promise<PlaceFacts | null> {
+  const found = await serviceCall({
+    ctx,
+    resource: "place",
+    operation: "read",
+    input: {
+      id: placeId,
+      limit: 1,
+      cursor: null,
+      parameterFilters: [],
+      customerVisibleParametersOnly: true,
+    },
+    secret: env.envelopeSecret(),
+  });
+  const [place] = found.items;
+  return place === undefined ? null : { label: place.label, kind: place.kind };
+}
+
+/**
+ * The place an order is filed under: its number, snapshotted so a receipt still reads "T12"
+ * after the floor plan is redrawn, and whether it is a table or a seat.
+ *
+ * Best-effort by default: the number is a label, and a floor service having a bad minute must
+ * not stop a table from ordering. The order still carries the place id either way.
+ *
+ * `required` is for the one decision that cannot be made without the answer - holding an
+ * order for the interval. There a failed read fails the order, and a place the floor does not
+ * know is NOT_FOUND, rather than guessing that it is a seat.
+ */
+async function placeOf(
   ctx: ServiceContext,
   placeId: string | null | undefined,
-): Promise<string | null> {
+  required: boolean,
+): Promise<PlaceFacts | null> {
   if (placeId === null || placeId === undefined) return null;
+  if (required) {
+    const place = await readPlace(ctx, placeId);
+    if (place === null) throw new ServiceError("NOT_FOUND", "That seat does not exist.");
+    return place;
+  }
   try {
-    const found = await serviceCall({
-      ctx,
-      resource: "place",
-      operation: "read",
-      input: {
-        id: placeId,
-        limit: 1,
-        cursor: null,
-        parameterFilters: [],
-        customerVisibleParametersOnly: true,
-      },
-      secret: env.envelopeSecret(),
-    });
-    return found.items[0]?.label ?? null;
+    return await readPlace(ctx, placeId);
   } catch (error) {
     console.warn("[orders] could not read the table number for the receipt", error);
     return null;
   }
+}
+
+/**
+ * A guest may only file an order under the place they are actually at.
+ *
+ * Their QR session says where they scanned, and staff allocating their walk-in basket says
+ * where they were seated; nothing the browser sends does. Proof is taken cheapest first: the
+ * basket being ordered from (already read), then this session's own seated baskets (one
+ * local query, which is the walk-in who confirms at the table staff gave them), and only
+ * then the QR session itself - the one hop to another service, needed only when neither of
+ * the first two already settled it.
+ *
+ * Staff are not narrowed: a waiter takes orders for every table. An order with no place (a
+ * takeaway from the counter) claims no place, so there is nothing to prove.
+ */
+async function assertGuestPlace(
+  ctx: ServiceContext,
+  placeId: string | null | undefined,
+  basket: CartRow | null,
+): Promise<void> {
+  if (ctx.role !== "guest" || placeId === null || placeId === undefined) return;
+  if (basket !== null && basketVouchesFor(basket, ctx.userId, placeId)) return;
+  if (
+    await cartService.seatedBySession({
+      organizationId: ctx.orgId,
+      sessionId: ctx.userId,
+      placeId,
+    })
+  ) {
+    return;
+  }
+  const seat = await seatOf(ctx);
+  if (seat.placeId === placeId) return;
+  throw wrongPlace();
 }
 
 /** Which statuses a console tab means. Expanded here so no caller writes a status list. */
@@ -130,11 +230,12 @@ async function loadOrder(organizationId: string, id: string) {
 }
 
 /**
- * Writes the priced cart down as order lines. A combo becomes one parent line holding the
- * money and one child line per constituent holding zero, so the invariant the console and
- * the receipt both rely on - subtotal is the sum over parentless lines - holds by construction.
+ * The priced cart as the order lines it will be written down as. A combo becomes one parent
+ * line holding the money and one child line per constituent holding zero, so the invariant the
+ * console and the receipt both rely on - subtotal is the sum over parentless lines - holds by
+ * construction. Built here and written by `orderService.place`, in the order's transaction.
  */
-async function persistLines(args: {
+function lineRowsFor(args: {
   organizationId: string;
   orderId: string;
   priced: PricedCart;
@@ -145,7 +246,7 @@ async function persistLines(args: {
    * three people ordered one thali between them.
    */
   addedBy: readonly (string | null)[];
-}) {
+}): OrderLineRows {
   const parents: Array<typeof orderItem.$inferInsert> = [];
   const children: Array<typeof orderItem.$inferInsert> = [];
   const modifiers: Array<typeof orderItemModifier.$inferInsert> = [];
@@ -226,9 +327,7 @@ async function persistLines(args: {
     }
   }
 
-  await orderService.insertLines(parents);
-  await orderService.insertLines(children);
-  await orderService.insertModifiers(modifiers);
+  return { parents, children, modifiers };
 }
 
 /**
@@ -305,6 +404,16 @@ export const orderHandlers = [
       throw new ServiceError("INVALID_INPUT", "There is nothing in this basket to order.");
     }
 
+    await assertGuestPlace(ctx, input.placeId, basket);
+
+    /**
+     * Tip and timing belong to the person confirming, even for a shared basket: the basket
+     * holds dishes, and "hold it for the interval, add ten percent" is a decision made at the
+     * moment of sending, by whoever pressed the button.
+     */
+    const place = await placeOf(ctx, input.placeId, input.serveTiming === "interval");
+    const serveTiming = serveTimingFor(input.serveTiming, place?.kind ?? null);
+
     const priced = await priceLines(ctx, {
       branchId: input.branchId,
       lines,
@@ -312,66 +421,83 @@ export const orderHandlers = [
       ...set(input.couponCode, "couponCode"),
     });
 
-    const orderId = crypto.randomUUID();
-    const created = await orderService.createNumbered({
-      id: orderId,
-      organizationId: ctx.orgId,
-      restaurantId: await restaurantOf(ctx, input.branchId),
-      branchId: input.branchId,
-      placeId: input.placeId ?? null,
-      placeLabel: await placeLabelOf(ctx, input.placeId),
-      customerId: null,
-      sessionId: ctx.role === "guest" ? ctx.userId : null,
-      guestName: input.guestName ?? null,
-      guestPhone: input.guestPhone ?? null,
-      guestEmail: input.guestEmail ?? null,
-      orderType: input.orderType,
-      source: ctx.role === "guest" ? "qr" : "manual",
-      status: "payment_pending",
-      paymentStatus: "pending",
-      subtotalPaise: priced.subtotalPaise,
-      discountPaise: priced.discountPaise,
-      taxPaise: priced.taxPaise,
-      serviceChargePaise: priced.serviceChargePaise,
-      packagingPaise: priced.packagingPaise,
-      totalPaise: priced.totalPaise,
-      currency: priced.currency,
-      couponCode: input.couponCode ?? null,
-      notes: input.notes ?? null,
-    });
-    if (created === null) throw new ServiceError("INTERNAL", "The order was not created.");
-
-    await persistLines({
-      organizationId: ctx.orgId,
-      orderId,
-      priced,
-      addedBy: entries.map((entry) => entry.addedByName),
-    });
+    const { tipPaise, totalPaise } = orderTotals(priced, input.tipPercent);
+    const restaurantId = await restaurantOf(ctx, input.branchId);
 
     /**
-     * The basket is spent. Marking it converted is what makes the next person to scan this
-     * table start a fresh one rather than walk into a basket that has already been cooked -
-     * and it tells the other phones still holding it open, through the ordinary notice.
+     * Every remote read is done; from here it is one transaction. The order, its lines and the
+     * basket it came from land together or not at all - see `orderService.place`. Marking the
+     * basket converted is what makes the next person to scan this table start a fresh one, and
+     * it tells the other phones still holding it open, through the ordinary notice.
      */
-    if (basket !== null) {
-      await cartService.update({
+    const orderId = crypto.randomUUID();
+    await orderService.place({
+      values: {
+        id: orderId,
         organizationId: ctx.orgId,
-        id: basket.id,
-        patch: { status: "converted" },
-      });
-    }
+        restaurantId,
+        branchId: input.branchId,
+        placeId: input.placeId ?? null,
+        placeLabel: place?.label ?? null,
+        placeKind: place?.kind ?? null,
+        customerId: null,
+        sessionId: ctx.role === "guest" ? ctx.userId : null,
+        guestName: input.guestName ?? null,
+        guestPhone: input.guestPhone === undefined ? null : storedPhone(input.guestPhone),
+        guestEmail: input.guestEmail ?? null,
+        orderType: input.orderType,
+        source: ctx.role === "guest" ? "qr" : "manual",
+        status: "payment_pending",
+        paymentStatus: "pending",
+        subtotalPaise: priced.subtotalPaise,
+        discountPaise: priced.discountPaise,
+        taxPaise: priced.taxPaise,
+        serviceChargePaise: priced.serviceChargePaise,
+        packagingPaise: priced.packagingPaise,
+        tipPaise,
+        /** The catalogue's total plus the tip. This is what payment.create charges. */
+        totalPaise,
+        currency: priced.currency,
+        couponCode: input.couponCode ?? null,
+        notes: input.notes ?? null,
+        serveTiming,
+      },
+      lines: lineRowsFor({
+        organizationId: ctx.orgId,
+        orderId,
+        priced,
+        addedBy: entries.map((entry) => entry.addedByName),
+      }),
+      basket: basket === null ? null : { id: basket.id, version: basket.version },
+    });
     return loadOrder(ctx.orgId, orderId);
   }),
 
   handlerFor("order", "update", async ({ ctx, input }) => {
+    const existing = await orderService.byId({ organizationId: ctx.orgId, id: input.id });
+    if (existing === null) throw new ServiceError("NOT_FOUND", "Order not found.");
+
+    /**
+     * A move to another place re-reads the place, so the label and the kind on the order are
+     * the new place's rather than the old one's, and re-asks the interval rule of it. For an
+     * order held for the interval the read is required - a seat is never assumed - exactly
+     * as it is when the order is placed. Sending the place it already has is not a move.
+     */
+    const moving = input.placeId !== undefined && input.placeId !== existing.placeId;
+    const place = moving
+      ? await placeOf(ctx, input.placeId, existing.serveTiming === "interval")
+      : null;
+    if (moving) assertMoveKeepsTiming(existing.serveTiming, place?.kind ?? null);
+
     const updated = await orderService.update({
       organizationId: ctx.orgId,
       id: input.id,
       patch: {
         ...set(input.placeId, "placeId"),
+        ...(moving ? { placeLabel: place?.label ?? null, placeKind: place?.kind ?? null } : {}),
         ...set(input.notes, "notes"),
         ...set(input.guestName, "guestName"),
-        ...set(input.guestPhone, "guestPhone"),
+        ...(input.guestPhone === undefined ? {} : { guestPhone: storedPhone(input.guestPhone) }),
         ...set(input.guestEmail, "guestEmail"),
       },
     });
@@ -383,43 +509,79 @@ export const orderHandlers = [
     const existing = await orderService.byId({ organizationId: ctx.orgId, id: input.id });
     if (existing === null) throw new ServiceError("NOT_FOUND", "Order not found.");
 
-    const from = asOrderStatus(existing.status);
     const to = targetOf(input.action);
-    assertTransition(ORDER_TRANSITIONS, from, to, "order");
+    // Refused here before any remote read; asked again below, under the row lock.
+    assertTransition(ORDER_TRANSITIONS, asOrderStatus(existing.status), to, "order");
 
-    const stamp = TIMESTAMP_OF[to];
-    await orderService.update({
-      organizationId: ctx.orgId,
-      id: input.id,
-      patch: {
-        status: to,
-        ...(stamp === undefined ? {} : { [stamp]: new Date() }),
-        ...(input.action === "cancel" ? { cancellationReason: input.reason } : {}),
-      },
-    });
+    /**
+     * Accepting an order is what puts it in front of the kitchen, not placing it. What the
+     * ticket needs from outside this service - which morning it is at the branch - is read
+     * now, before the transaction; the lines are this service's own and never change once an
+     * order is placed.
+     */
+    const ticket =
+      to === "accepted" ? await ticketFacts(ctx, existing.id, existing.branchId) : null;
 
-    /** Accepting an order is what puts it in front of the kitchen, not placing it. */
-    if (to === "accepted") {
-      const { lines, modifiers } = await orderService.linesFor({
-        organizationId: ctx.orgId,
-        orderIds: [existing.id],
-      });
-      if (toTicketLines(lines, modifiers).length > 0) {
-        await kitchenService.create({
-          id: crypto.randomUUID(),
+    await inTransaction(async (tx) => {
+      const locked = await orderService.lockById(tx, { organizationId: ctx.orgId, id: input.id });
+      if (locked === null) throw new ServiceError("NOT_FOUND", "Order not found.");
+      // Two staff tapping Accept at once: the second finds it already accepted here.
+      assertTransition(ORDER_TRANSITIONS, asOrderStatus(locked.status), to, "order");
+
+      const stamp = TIMESTAMP_OF[to];
+      await orderService.update(
+        {
           organizationId: ctx.orgId,
-          branchId: existing.branchId,
-          orderId: existing.id,
-          stationId: null,
-          ticketNumber: await kitchenService.nextTicketNumber({
+          id: input.id,
+          patch: {
+            status: to,
+            ...(stamp === undefined ? {} : { [stamp]: new Date() }),
+            ...(input.action === "cancel" ? { cancellationReason: input.reason } : {}),
+          },
+        },
+        tx,
+      );
+
+      if (ticket?.hasLines === true) {
+        await kitchenService.create(
+          {
+            id: crypto.randomUUID(),
             organizationId: ctx.orgId,
-            branchId: existing.branchId,
-          }),
-          status: "pending",
-        });
+            branchId: locked.branchId,
+            orderId: locked.id,
+            stationId: null,
+            ticketNumber: await kitchenService.nextTicketNumber(tx, {
+              organizationId: ctx.orgId,
+              branchId: locked.branchId,
+              businessDay: ticket.businessDay,
+            }),
+            status: "pending",
+          },
+          tx,
+        );
       }
-    }
+
+      if (to === "cancelled_by_restaurant") {
+        await kitchenService.cancelOpenFor(tx, { organizationId: ctx.orgId, orderId: locked.id });
+      }
+    });
 
     return loadOrder(ctx.orgId, input.id);
   }),
 ];
+
+/**
+ * What accepting an order needs to know before it writes: whether there is anything for the
+ * kitchen to cook, and the business day its ticket is numbered under - the date at the branch,
+ * in the branch's own timezone.
+ */
+async function ticketFacts(ctx: ServiceContext, orderId: string, branchId: string) {
+  const [{ lines, modifiers }, timeZone] = await Promise.all([
+    orderService.linesFor({ organizationId: ctx.orgId, orderIds: [orderId] }),
+    timeZoneOf(ctx, branchId),
+  ]);
+  return {
+    hasLines: toTicketLines(lines, modifiers).length > 0,
+    businessDay: businessDayOf(new Date(), timeZone),
+  };
+}

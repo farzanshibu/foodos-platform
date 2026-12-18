@@ -239,7 +239,9 @@ export const factService = {
    * deployment named as its own.
    *
    * Every number is counted from this service's own order facts over the window the caller
-   * asked for. `customers` counts distinct diners who ordered - `count(distinct)` skips the
+   * asked for. GMV is the total less the tip, the same `revenueOf` reports.ts applies: a tip
+   * is the staff's money, and a platform figure that counted it would disagree with every
+   * tenant's own sales report. `customers` counts distinct diners who ordered - `count(distinct)` skips the
    * nulls, so a walk-in that named nobody is an order without a customer rather than one more
    * customer.
    */
@@ -247,7 +249,7 @@ export const factService = {
     return db
       .select({
         orders: sql<number>`count(*)::int`,
-        gmv: sql<string>`coalesce(sum(${orderFact.totalPaise}), 0)::bigint`,
+        gmv: sql<string>`coalesce(sum(${orderFact.totalPaise} - ${orderFact.tipPaise}), 0)::bigint`,
         organizations: sql<number>`count(distinct ${orderFact.organizationId})::int`,
         restaurants: sql<number>`count(distinct ${orderFact.restaurantId})::int`,
         customers: sql<number>`count(distinct ${orderFact.customerId})::int`,
@@ -280,7 +282,9 @@ export const factService = {
         organizationId: orderFact.organizationId,
         restaurantId: orderFact.restaurantId,
         orders: sql<number>`count(*)::int`.as("orders"),
-        gmv: sql<string>`coalesce(sum(${orderFact.totalPaise}), 0)::bigint`.as("gmv"),
+        gmv: sql<string>`coalesce(sum(${orderFact.totalPaise} - ${orderFact.tipPaise}), 0)::bigint`.as(
+          "gmv",
+        ),
         lastOrderAt: lastOrderAtIso.as("last_order_at"),
       })
       .from(orderFact)

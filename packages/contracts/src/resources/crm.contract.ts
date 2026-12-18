@@ -69,7 +69,13 @@ export const customerContract = {
     }),
     output: pageOf(customerDto),
   },
-  /** A guest naming themselves at checkout. Matched on phone, so scanning twice is one diner. */
+  /**
+   * A guest naming themselves at checkout. Matched on phone, so scanning twice is one diner.
+   *
+   * The reply depends on who asks. Staff get the whole diner. A guest gets the id and back
+   * exactly what they sent, with every other field at its brand-new value - their phone is
+   * unverified, so it must not reveal, or overwrite, a profile somebody else already holds.
+   */
   create: {
     input: z.object({
       name: z.string().min(1).max(80),
@@ -185,10 +191,12 @@ export const favoriteContract = {
     input: z.object({ ...cursorPage, kind: z.enum(["restaurant", "item"]).optional() }),
     output: pageOf(favoriteDto),
   },
+  /** Idempotent: saving what this owner already saved returns the existing favourite. */
   create: {
     input: z.object({ kind: z.enum(["restaurant", "item"]), targetId: z.string() }),
     output: favoriteDto,
   },
+  /** A guest can delete only their own; anybody else's id is NOT_FOUND. */
   delete: { input: z.object({ id: z.string() }), output: z.object({ id: z.string() }) },
 } as const;
 
@@ -377,6 +385,23 @@ export const couponContract = {
 
 /* ── Loyalty ─────────────────────────────────────────────────────────────── */
 
+/**
+ * The one earn formula: `pointsPerHundred` points per ₹100 of food after discount, rounded
+ * down. Shared so the guest's "this order earns about N points" and the crm consumer that
+ * actually posts them cannot disagree. Taken on the same base as the tip - tax, service
+ * charge, packaging and the tip itself earn nothing - and a discount larger than the food
+ * earns zero rather than a negative number. A tier's `earnMultiplier` is applied on top of
+ * this by the consumer, which is why the guest copy says "about".
+ */
+export function loyaltyPointsFor(
+  subtotalPaise: number,
+  discountPaise: number,
+  pointsPerHundred: number,
+): number {
+  const base = Math.max(0, subtotalPaise - discountPaise);
+  return Math.floor((base * pointsPerHundred) / 10_000);
+}
+
 export const loyaltyTierDto = z.object({
   name: z.string(),
   minPoints: z.number().int().min(0),
@@ -387,7 +412,10 @@ export const loyaltyProgrammeDto = z.object({
   id: z.string(),
   restaurantId: z.string(),
   name: z.string(),
-  /** Points earned per 100 rupees spent. Declared once, applied by the orders consumer. */
+  /**
+   * Points earned per 100 rupees of food after discount. Declared once, applied by the crm
+   * service's order consumer through `loyaltyPointsFor` when an order is completed.
+   */
   pointsPerHundred: z.number().int().min(1).max(1000),
   /** Paise of discount one point is worth when redeemed. */
   redeemPaisePerPoint: z.number().int().min(1).max(10_000),
@@ -420,7 +448,10 @@ export const loyaltyContract = {
   read: {
     input: z.object({
       ...cursorPage,
-      /** With a customer id it is that diner's account; without one it is the programme. */
+      /**
+       * With a customer id it is that diner's account; without one it is the programme. Staff
+       * only: a guest who names a customer id is refused with PERMISSION_DENIED.
+       */
       customerId: z.string().optional(),
     }),
     output: z.object({

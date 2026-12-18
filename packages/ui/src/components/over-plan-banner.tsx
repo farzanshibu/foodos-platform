@@ -13,19 +13,19 @@
  * WHERE  apps/web/src/app/(dashboard)/layout.tsx, packages/registry/src/derive.ts
  */
 import { BILLING_HREF } from "@foodos/registry";
+import { Alert02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 
-import { Alert } from "./ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 
 export function OverPlanBanner({ rows }: { readonly rows: readonly string[] }) {
   if (rows.length === 0) return null;
   const one = rows.length === 1;
   return (
-    <Alert
-      tone="warning"
-      className="rounded-none border-x-0 border-t-0 px-4 md:px-8"
-      title="Over your plan"
-    >
-      <p>
+    <Alert variant="warning" className="rounded-none border-x-0 border-t-0 px-4 md:px-8">
+      <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+      <AlertTitle>Over your plan</AlertTitle>
+      <AlertDescription>
         <strong className="font-medium text-foreground">{rows.join(", ")}</strong> exceed
         {one ? "s" : ""} the amount your plan includes. Bring {one ? "it" : "them"} back within the
         plan
@@ -36,7 +36,7 @@ export function OverPlanBanner({ rows }: { readonly rows: readonly string[] }) {
           </>
         )}
         .
-      </p>
+      </AlertDescription>
     </Alert>
   );
 }

@@ -1,19 +1,26 @@
 /**
- * SOT: place-words, place-vocabulary, place-status-tone
- * WHAT   Every word the floor screens change between a restaurant and a cinema, and the one
- *        description of how a place's status is drawn.
+ * SOT: place-words, place-vocabulary, place-status-tone, place-links, screen-prefix
+ * WHAT   Every word the floor screens change between a restaurant and a cinema, the one
+ *        description of how a place's status is drawn, and the links between the floor
+ *        screens - Places, the cinema wizard, QR codes - with the scope they carry.
  * WHY    A seat and a table are the same record wearing different nouns. Keeping the nouns in
  *        one table means a venue type is a row here rather than a hunt through the UI for
  *        every string that said "table". The status tones sit beside them because a status has
  *        to read identically in the list and in the map, and two copies of that drift.
- * HOW    `wordsFor(kind)` for the nouns, `STATUS_TONE` for the drawing. Design tokens only -
- *        the map has to survive light, dim and dark - and every status differs by fill, border
- *        style AND a mark, never by hue alone, because a colour-blind manager still has to see
- *        from across the room that row J is full.
+ * HOW    `wordsFor(kind)` for the nouns and the empty state's icon, `STATUS_TONE` for the
+ *        drawing. Design tokens only - the map has to survive light, dim and dark - and every
+ *        status differs by fill, border style AND a mark, never by hue alone, because a
+ *        colour-blind manager still has to see from across the room that row J is full.
+ * HOW    Links are built from the registry's nav href for the resource that owns the page,
+ *        so a moved page moves every link to it. They carry scope as query parameters, which
+ *        each page treats as a hint and checks against what it loaded.
  * WHERE  apps/web/src/features/manage/places-manager.tsx, seat-map.tsx, place-editor.tsx,
- *        place-bulk-create.tsx
+ *        place-bulk-create.tsx, cinema-wizard.tsx, qr-manager.tsx
  */
 import type { OutputOf } from "@foodos/contracts";
+import { NAV_ITEMS, type ResourceKey } from "@foodos/registry";
+import { Chair01Icon, Film01Icon } from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
 
 export type Place = OutputOf<"place", "read">["items"][number];
 export type PlaceStatus = Place["status"];
@@ -78,6 +85,8 @@ export type PlaceWords = {
   readonly capacity: string;
   readonly row: string;
   readonly number: string;
+  /** What a section of this kind of place is called: a floor has sections, a cinema screens. */
+  readonly section: string;
   readonly mapView: string;
   readonly listView: string;
   /** What the top of the grid faces, so a manager knows which way round it is drawn. */
@@ -87,7 +96,8 @@ export type PlaceWords = {
   readonly bulkTitle: string;
   readonly bulkHint: string;
   readonly bulkAction: string;
-  readonly emptyIcon: string;
+  /** A line icon, never an emoji: an emoji is a different picture on every phone. */
+  readonly emptyIcon: IconSvgElement;
   readonly emptyDetail: string;
 };
 
@@ -101,6 +111,7 @@ const WORDS = [
     capacity: "Seats",
     row: "Row",
     number: "Table number",
+    section: "Section",
     mapView: "Floor grid",
     listView: "List",
     front: "Entrance",
@@ -109,7 +120,7 @@ const WORDS = [
     bulkTitle: "Add a block of tables",
     bulkHint: "Rows A to D with 6 tables each becomes A1 through D6.",
     bulkAction: "Create these tables",
-    emptyIcon: "🪑",
+    emptyIcon: Chair01Icon,
     emptyDetail: "Add them here, then print a code for each one from the QR codes screen.",
   },
   {
@@ -121,6 +132,7 @@ const WORDS = [
     capacity: "Capacity",
     row: "Row",
     number: "Seat number",
+    section: "Screen",
     mapView: "Seat map",
     listView: "List",
     front: "Screen",
@@ -130,8 +142,9 @@ const WORDS = [
     bulkTitle: "Add a screen of seats",
     bulkHint: "Rows A to J with 20 seats each becomes A1 through J20.",
     bulkAction: "Create these seats",
-    emptyIcon: "🎬",
-    emptyDetail: "Add them here, then print a code for each one from the QR codes screen.",
+    emptyIcon: Film01Icon,
+    emptyDetail:
+      "Set up a screen: its rows, its aisles and any spaces without a seat, then a code for every seat.",
   },
 ] as const satisfies readonly PlaceWords[];
 
@@ -148,3 +161,72 @@ export const wordsFor = (kind: PlaceKind): PlaceWords => BY_KIND[kind];
 /** The one sentence that explains a half-filled coordinate, wherever the pair is asked for. */
 export const coordinateHint = (words: PlaceWords): string =>
   `Give both a ${words.row.toLowerCase()} and a ${words.number.toLowerCase()}, or neither.`;
+
+/* ── Links between the floor screens ─────────────────────────────────────── */
+
+/** Where a resource's page lives, read off the registry's nav rather than typed here. */
+export function pageOf(resource: ResourceKey): string {
+  return NAV_ITEMS.find((item) => item.resource === resource)?.href ?? "/";
+}
+
+/** A path with only the parameters that have a value; an empty query leaves no "?" behind. */
+function withQuery(path: string, query: Readonly<Record<string, string | null>>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== null && value !== "") params.set(key, value);
+  }
+  const text = params.toString();
+  return text === "" ? path : `${path}?${text}`;
+}
+
+/** The Places screen, opened on a branch and, for seats, on one screen's map. */
+export function placesHref(args: {
+  branchId: string | null;
+  kind?: PlaceKind;
+  screenId?: string | null;
+}): string {
+  return withQuery(pageOf("place"), {
+    branch: args.branchId,
+    kind: args.kind ?? null,
+    screen: args.screenId ?? null,
+  });
+}
+
+/**
+ * The cinema wizard. It sits under the Places page's own path so the dashboard guard treats it
+ * as that page - same permission to see it, same plan lock - without a registry entry of its own.
+ */
+export function cinemaSetupHref(args: {
+  branchId: string | null;
+  screenId?: string | null;
+}): string {
+  return withQuery(`${pageOf("place")}/cinema`, {
+    branch: args.branchId,
+    screen: args.screenId ?? null,
+  });
+}
+
+/** The QR codes screen, narrowed to one branch and, optionally, one section's places. */
+export function qrCodesHref(args: { branchId: string | null; sectionId?: string | null }): string {
+  return withQuery(pageOf("qrCode"), { branch: args.branchId, section: args.sectionId ?? null });
+}
+
+/**
+ * A label prefix for a screen whose row letters another screen in the branch already uses:
+ * "Screen 2" becomes "S2-", "Gold Class" becomes "GC-". A suggestion the operator can change -
+ * the service refuses a real collision either way.
+ */
+export function prefixFor(screenName: string): string {
+  const words = screenName
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+  const digits = /(\d+)$/.exec(screenName.trim())?.[1] ?? "";
+  const letters = words
+    .filter((word) => !/^\d+$/.test(word))
+    .map((word) => word.charAt(0).toUpperCase())
+    .join("")
+    .slice(0, digits === "" ? 3 : 1);
+  const stem = `${letters}${digits}`.slice(0, 7);
+  return stem === "" ? "" : `${stem}-`;
+}

@@ -137,37 +137,36 @@ export const comboHandlers = [
   handlerFor("combo", "create", async ({ ctx, input }) => {
     await assertItemsOwned(ctx.orgId, input.groups);
     const id = crypto.randomUUID();
-    const created = await comboService.create({
-      id,
-      organizationId: ctx.orgId,
-      restaurantId: input.restaurantId,
-      branchId: input.branchId ?? null,
-      name: input.name,
-      description: input.description ?? null,
-      imageUrl: input.imageUrl ?? null,
-      pricingMode: input.pricingMode,
-      flatRatePaise: input.flatRatePaise ?? null,
-      flatPercentage:
-        input.flatPercentage === undefined || input.flatPercentage === null
-          ? null
-          : String(input.flatPercentage),
-      taxRateId: input.taxRateId ?? null,
-      ...set(input.sortOrder, "sortOrder"),
-    });
+    const created = await comboService.createWithGroups(
+      {
+        id,
+        organizationId: ctx.orgId,
+        restaurantId: input.restaurantId,
+        branchId: input.branchId ?? null,
+        name: input.name,
+        description: input.description ?? null,
+        imageUrl: input.imageUrl ?? null,
+        pricingMode: input.pricingMode,
+        flatRatePaise: input.flatRatePaise ?? null,
+        flatPercentage:
+          input.flatPercentage === undefined || input.flatPercentage === null
+            ? null
+            : String(input.flatPercentage),
+        taxRateId: input.taxRateId ?? null,
+        ...set(input.sortOrder, "sortOrder"),
+      },
+      normaliseGroups(input.groups),
+    );
     if (created === null) throw new ServiceError("INTERNAL", "The combo was not created.");
-    await comboService.replaceGroups({
-      organizationId: ctx.orgId,
-      comboId: id,
-      groups: normaliseGroups(input.groups),
-    });
     return loadCombo(ctx.orgId, id);
   }),
 
   handlerFor("combo", "update", async ({ ctx, input }) => {
     if (input.groups !== undefined) await assertItemsOwned(ctx.orgId, input.groups);
-    const updated = await comboService.update({
+    const updated = await comboService.updateWithGroups({
       organizationId: ctx.orgId,
       id: input.id,
+      ...(input.groups === undefined ? {} : { groups: normaliseGroups(input.groups) }),
       patch: {
         ...set(input.name, "name"),
         ...set(input.description, "description"),
@@ -184,13 +183,6 @@ export const comboHandlers = [
       },
     });
     if (updated === null) throw new ServiceError("NOT_FOUND", "Combo not found.");
-    if (input.groups !== undefined) {
-      await comboService.replaceGroups({
-        organizationId: ctx.orgId,
-        comboId: input.id,
-        groups: normaliseGroups(input.groups),
-      });
-    }
     return loadCombo(ctx.orgId, input.id);
   }),
 

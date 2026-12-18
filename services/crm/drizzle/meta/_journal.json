@@ -8,6 +8,34 @@
       "when": 1787378799149,
       "tag": "0000_steep_korath",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797539039786,
+      "tag": "0001_concerned_grandmaster",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797571762891,
+      "tag": "0002_open_lady_ursula",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797573719706,
+      "tag": "0003_dizzy_loners",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797577175933,
+      "tag": "0004_one_diner_per_phone",
+      "breakpoints": true
     }
   ]
 }

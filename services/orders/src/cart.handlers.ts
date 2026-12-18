@@ -113,9 +113,12 @@ async function toCartDto(ctx: ServiceContext, row: CartRow) {
 
 /**
  * Where this guest is sitting, from their signed QR session - never from anything they sent.
- * Staff have no seat, so they get nothing and fall through to the walk-in paths.
+ * Staff have no seat, so they get nothing and fall through to the walk-in paths. Also how
+ * order.create checks that a guest is ordering for the place they actually scanned.
  */
-async function seatOf(ctx: ServiceContext): Promise<{ branchId: string; placeId: string | null }> {
+export async function seatOf(
+  ctx: ServiceContext,
+): Promise<{ branchId: string; placeId: string | null }> {
   if (ctx.role !== "guest") return { branchId: "", placeId: null };
   const session = await serviceCall({
     ctx,
@@ -251,43 +254,36 @@ export const cartHandlers = [
     const seat = ctx.role === "guest" ? await seatOf(ctx) : { branchId: "", placeId: null };
 
     if (seat.placeId !== null) {
+      /**
+       * Whatever this phone had chosen before it joined comes with it, attributed to them, in
+       * the join's own transaction. Dropping it would mean somebody who picked three dishes on
+       * the way to the table arrives to an empty basket.
+       */
       const joined = await joinPlaceCart({
         organizationId: ctx.orgId,
         branchId: seat.branchId === "" ? input.branchId : seat.branchId,
         placeId: seat.placeId,
         sessionId: ctx.userId,
+        lines: input.lines,
       });
-      /**
-       * Whatever this phone had chosen before it joined comes with it, attributed to them.
-       * Dropping it would mean somebody who picked three dishes on the way to the table
-       * arrives to an empty basket.
-       */
-      for (const line of input.lines) {
-        await applyLineChange({
-          organizationId: ctx.orgId,
-          cartId: joined.cartId,
-          change: {
-            kind: "add",
-            entry: {
-              lineId: crypto.randomUUID(),
-              addedBySessionId: ctx.userId,
-              addedByName: joined.name,
-              line,
-            },
-          },
-        });
-      }
       const row = await cartService.byId({ organizationId: ctx.orgId, id: joined.cartId });
       if (row === null) throw new ServiceError("INTERNAL", "The cart was not created.");
       return toCartDto(ctx, row);
     }
 
-    /** No seat: a walk-in basket, owned by the one phone that made it, as before. */
+    /**
+     * No seat: a walk-in basket, owned by the one phone that made it, as before.
+     *
+     * A guest's walk-in basket starts with no place whatever they sent. Its place is set by
+     * staff allocating it and by nothing else - which is what lets order.create treat "a
+     * basket of yours with a place on it" as proof staff seated you there. Staff creating a
+     * basket for a table may still name one.
+     */
     const created = await cartService.create({
       id: crypto.randomUUID(),
       organizationId: ctx.orgId,
       branchId: input.branchId,
-      placeId: input.placeId ?? null,
+      placeId: ctx.role === "guest" ? null : (input.placeId ?? null),
       sessionId: ctx.role === "guest" ? ctx.userId : null,
       orderType: input.orderType,
       lines: input.lines.map((line) => ({

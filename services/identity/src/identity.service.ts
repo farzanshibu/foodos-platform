@@ -9,10 +9,11 @@
  */
 import "server-only";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, count, desc, eq } from "drizzle-orm";
 
-import { db } from "./db";
+import { db, type Tx } from "./db";
 import { invitation, member, organization, user } from "./schema";
+import { keepsAnOwner } from "./seat-rules";
 
 /**
  * What a seat looks like coming back out of a write. Named once because two writes return
@@ -41,6 +42,26 @@ async function withPerson<T extends { userId: string }>(row: T | undefined) {
   return person === undefined ? null : { ...row, name: person.name, email: person.email };
 }
 
+/**
+ * Every seat in the organisation, locked until the transaction ends.
+ *
+ * This is what makes the last-owner rule hold under concurrency. Two owners demoting or
+ * removing each other at the same instant both reach this line; the second waits on the
+ * first's row locks, and once the first commits, its locking read returns the rows as they
+ * now are - one owner left - so `keepsAnOwner` refuses it. Without the lock both read "two
+ * owners", both went ahead, and the organisation was left with none. In id order, so two
+ * changes in one organisation queue behind each other and never deadlock. Plain reads -
+ * Better Auth resolving a session, the team page - do not wait on these locks.
+ */
+function lockSeats(tx: Tx, organizationId: string) {
+  return tx
+    .select({ id: member.id, role: member.role })
+    .from(member)
+    .where(eq(member.organizationId, organizationId))
+    .orderBy(asc(member.id))
+    .for("update");
+}
+
 export const identityService = {
   async members(organizationId: string) {
     const rows = await db
@@ -60,20 +81,32 @@ export const identityService = {
     return rows;
   },
 
+  /** Counted by the database rather than by loading every member id to measure the array. */
   async countSeats(organizationId: string) {
-    const rows = await db
-      .select({ id: member.id })
+    const [row] = await db
+      .select({ value: count() })
       .from(member)
       .where(eq(member.organizationId, organizationId));
-    return rows.length;
+    return row?.value ?? 0;
   },
 
-  async removeMember(args: { organizationId: string; memberId: string }) {
-    const [row] = await db
-      .delete(member)
-      .where(and(eq(member.organizationId, args.organizationId), eq(member.id, args.memberId)))
-      .returning({ id: member.id });
-    return row ?? null;
+  /**
+   * Remove a seat, unless it is the organisation's last owner. The check and the delete are
+   * one transaction over the locked roster - see `lockSeats`.
+   */
+  removeMember(args: { organizationId: string; memberId: string }) {
+    return db.transaction(async (tx) => {
+      const seats = await lockSeats(tx, args.organizationId);
+      if (!seats.some((seat) => seat.id === args.memberId)) return { outcome: "missing" } as const;
+      if (!keepsAnOwner(seats, args.memberId, null)) return { outcome: "last_owner" } as const;
+      const [row] = await tx
+        .delete(member)
+        .where(and(eq(member.organizationId, args.organizationId), eq(member.id, args.memberId)))
+        .returning({ id: member.id });
+      return row === undefined
+        ? ({ outcome: "missing" } as const)
+        : ({ outcome: "removed", id: row.id } as const);
+    });
   },
 
   async invitations(organizationId: string) {
@@ -113,16 +146,6 @@ export const identityService = {
     return row ?? null;
   },
 
-  /** One member row by id, scoped to the org, so a role change cannot reach another tenant. */
-  async memberIn(args: { organizationId: string; memberId: string }) {
-    const [row] = await db
-      .select({ id: member.id, userId: member.userId, role: member.role })
-      .from(member)
-      .where(and(eq(member.organizationId, args.organizationId), eq(member.id, args.memberId)))
-      .limit(1);
-    return row ?? null;
-  },
-
   /** The caller's own row. `leave` needs this and nothing else - there is no id to pass. */
   async membershipOf(args: { organizationId: string; userId: string }) {
     const [row] = await db
@@ -133,13 +156,30 @@ export const identityService = {
     return row ?? null;
   },
 
+  /**
+   * Change a seat's role, unless that demotes the organisation's last owner. Scoped to the
+   * organisation, so a member id from another tenant is simply missing. The check and the
+   * write are one transaction over the locked roster - see `lockSeats`.
+   */
   async setMemberRole(args: { organizationId: string; memberId: string; role: string }) {
-    const [row] = await db
-      .update(member)
-      .set({ role: args.role })
-      .where(and(eq(member.organizationId, args.organizationId), eq(member.id, args.memberId)))
-      .returning(seatColumns);
-    return await withPerson(row);
+    const result = await db.transaction(async (tx) => {
+      const seats = await lockSeats(tx, args.organizationId);
+      if (!seats.some((seat) => seat.id === args.memberId)) return { outcome: "missing" } as const;
+      if (!keepsAnOwner(seats, args.memberId, args.role)) {
+        return { outcome: "last_owner" } as const;
+      }
+      const [row] = await tx
+        .update(member)
+        .set({ role: args.role })
+        .where(and(eq(member.organizationId, args.organizationId), eq(member.id, args.memberId)))
+        .returning(seatColumns);
+      return { outcome: "changed", row } as const;
+    });
+    if (result.outcome !== "changed") return result;
+    const seat = await withPerson(result.row);
+    return seat === null
+      ? ({ outcome: "missing" } as const)
+      : ({ outcome: "changed", seat } as const);
   },
 
   /**

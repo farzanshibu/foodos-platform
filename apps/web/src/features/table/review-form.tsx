@@ -5,27 +5,53 @@
  *        actually answer. Four separate scores rather than one, because "the food was great,
  *        the service was slow" is the feedback a restaurant can act on and a single star
  *        rating throws away.
+ * HOW    Each score is a row of star toggles. Send names the first score still missing
+ *        rather than greying out without a reason; once it is in, the form gives way to a
+ *        thank-you so it cannot be sent twice.
+ * HOW    Each aspect carries its own whole sentence for "Rate the food to send" rather than
+ *        lower-casing a label into a template, because the aspect's case ending changes the
+ *        sentence in Hindi, Malayalam and Tamil.
+ * WHERE  apps/web/src/features/table/request-form.tsx (RatingToggle)
  */
 "use client";
 
 import { Button } from "@foodos/ui/button";
 import { Card, CardContent } from "@foodos/ui/card";
 import { Denial } from "@foodos/ui/denial";
-import { cn } from "@foodos/ui/lib/utils";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@foodos/ui/empty";
+import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@foodos/ui/field";
+import { Input } from "@foodos/ui/input";
+import { Spinner } from "@foodos/ui/spinner";
+import { Textarea } from "@foodos/ui/textarea";
+import { CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { useMutation } from "@tanstack/react-query";
-import { Check } from "lucide-react";
 import { useState } from "react";
 
+import { guestToast } from "@/features/table/guest-toast";
+import { useCopy } from "@/features/table/i18n/locale-provider";
+import type { PlainKey } from "@/features/table/i18n/translate";
+import { RatingToggle } from "@/features/table/request-form";
 import { useTRPC } from "@/trpc/react";
 
 const ASPECTS = [
-  { key: "food", label: "Food" },
-  { key: "service", label: "Service" },
-  { key: "ambience", label: "Ambience" },
-  { key: "value", label: "Value" },
-] as const;
+  { key: "food", label: "review.food", ask: "review.rateFood" },
+  { key: "service", label: "review.service", ask: "review.rateService" },
+  { key: "ambience", label: "review.ambience", ask: "review.rateAmbience" },
+  { key: "value", label: "review.value", ask: "review.rateValue" },
+] as const satisfies readonly { key: string; label: PlainKey; ask: PlainKey }[];
 
 type Aspect = (typeof ASPECTS)[number]["key"];
+
+/** What a score means, said back under the stars so a tap is confirmed in words too. */
+const VERDICT = [
+  null,
+  "review.poor",
+  "review.fair",
+  "review.good",
+  "review.great",
+  "review.excellent",
+] as const satisfies readonly (PlainKey | null)[];
 
 export function ReviewForm({
   restaurantId,
@@ -37,6 +63,7 @@ export function ReviewForm({
   restaurantName: string;
 }) {
   const trpc = useTRPC();
+  const { t } = useCopy();
   const [scores, setScores] = useState<Record<Aspect, number>>({
     food: 0,
     service: 0,
@@ -46,117 +73,134 @@ export function ReviewForm({
   const [body, setBody] = useState("");
   const [name, setName] = useState("");
 
-  const create = useMutation(trpc.review.create.mutationOptions());
+  const create = useMutation(
+    trpc.review.create.mutationOptions({
+      onSuccess: () => {
+        guestToast.success(t("review.sentToast"));
+      },
+    }),
+  );
 
-  const complete = ASPECTS.every((aspect) => scores[aspect.key] > 0);
+  const missing = ASPECTS.find((aspect) => scores[aspect.key] === 0);
 
   if (create.isSuccess) {
     return (
-      <div className="space-y-3 py-16 text-center">
-        {/* The one success mark on the guest surface. A tick, in the platform's own
-            success colour, rather than an emoji that renders as a different illustration
-            on every phone. */}
-        <div
-          className="mx-auto flex size-11 items-center justify-center rounded-full bg-success/12 text-success"
-          aria-hidden="true"
-        >
-          <Check className="size-6" />
-        </div>
-        <h1 className="font-semibold text-foreground text-lg">Thank you</h1>
-        <p className="text-muted-foreground text-sm">
-          {restaurantName} will see this. It genuinely helps.
-        </p>
-      </div>
+      <Empty className="py-16">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="text-success" />
+          </EmptyMedia>
+          <EmptyTitle>
+            <h1>{t("review.thanksTitle")}</h1>
+          </EmptyTitle>
+          <EmptyDescription>{t("review.thanks", { restaurant: restaurantName })}</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     );
   }
 
   return (
-    <div className="space-y-5">
-      <div className="space-y-1">
-        <h1 className="font-semibold text-foreground text-xl">How was it?</h1>
-        <p className="text-muted-foreground text-sm">Takes about twenty seconds.</p>
+    <form
+      className="flex flex-col gap-5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (missing !== undefined || create.isPending) return;
+        create.mutate({
+          restaurantId,
+          ...(branchId === null ? {} : { branchId }),
+          food: scores.food,
+          service: scores.service,
+          ambience: scores.ambience,
+          value: scores.value,
+          ...(body.trim() === "" ? {} : { body: body.trim() }),
+          ...(name.trim() === "" ? {} : { authorName: name.trim() }),
+        });
+      }}
+    >
+      <div className="flex flex-col gap-1">
+        <h1 className="font-semibold text-foreground text-xl">{t("review.title")}</h1>
+        <p className="text-muted-foreground text-sm">{t("review.subtitle")}</p>
       </div>
 
-      <Card>
-        <CardContent className="space-y-4 p-4">
-          {ASPECTS.map((aspect) => (
-            <fieldset key={aspect.key} className="space-y-2">
-              <legend className="font-medium text-foreground text-sm">{aspect.label}</legend>
-              <div className="flex gap-2">
-                {[1, 2, 3, 4, 5].map((score) => (
-                  <button
-                    key={score}
-                    type="button"
-                    aria-label={`${aspect.label}: ${String(score)} out of 5`}
-                    onClick={() => {
+      <Card size="sm">
+        <CardContent>
+          <FieldGroup className="gap-5">
+            {ASPECTS.map((aspect) => {
+              const verdict = VERDICT[scores[aspect.key]] ?? null;
+              return (
+                <FieldSet key={aspect.key} className="gap-2">
+                  <FieldLegend variant="label" className="mb-0 flex w-full justify-between gap-3">
+                    {t(aspect.label)}
+                    <span className="font-normal text-muted-foreground">
+                      {verdict === null ? "" : t(verdict)}
+                    </span>
+                  </FieldLegend>
+                  <RatingToggle
+                    label={t(aspect.label)}
+                    scale={5}
+                    value={scores[aspect.key]}
+                    onChange={(score) => {
                       setScores((current) => ({ ...current, [aspect.key]: score }));
                     }}
-                    className={cn(
-                      // A star rating is one of the few places a glyph is the right
-                      // control: the shape IS the meaning. Filled state is colour AND
-                      // weight, so it survives greyscale.
-                      "size-11 rounded-md border text-lg transition-colors",
-                      scores[aspect.key] >= score
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border text-muted-foreground",
-                    )}
-                  >
-                    ★
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-          ))}
+                  />
+                </FieldSet>
+              );
+            })}
+          </FieldGroup>
         </CardContent>
       </Card>
 
-      <label className="block space-y-1">
-        <span className="font-medium text-foreground text-sm">Anything else?</span>
-        <textarea
-          rows={4}
-          value={body}
-          maxLength={2000}
-          onChange={(event) => {
-            setBody(event.target.value);
-          }}
-          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-        />
-      </label>
+      <FieldGroup className="gap-5">
+        <Field>
+          <FieldLabel htmlFor="review-body">
+            {t("review.bodyLabel")}{" "}
+            <span className="font-normal text-muted-foreground">{t("common.optional")}</span>
+          </FieldLabel>
+          <Textarea
+            id="review-body"
+            rows={4}
+            value={body}
+            maxLength={2000}
+            placeholder={t("review.bodyPlaceholder")}
+            onChange={(event) => {
+              setBody(event.target.value);
+            }}
+          />
+        </Field>
 
-      <label className="block space-y-1">
-        <span className="font-medium text-foreground text-sm">Your name (optional)</span>
-        <input
-          value={name}
-          maxLength={80}
-          onChange={(event) => {
-            setName(event.target.value);
-          }}
-          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-        />
-      </label>
+        <Field>
+          <FieldLabel htmlFor="review-name">
+            {t("review.nameLabel")}{" "}
+            <span className="font-normal text-muted-foreground">{t("common.optional")}</span>
+          </FieldLabel>
+          <Input
+            id="review-name"
+            value={name}
+            maxLength={80}
+            autoComplete="name"
+            className="h-11"
+            onChange={(event) => {
+              setName(event.target.value);
+            }}
+          />
+        </Field>
+      </FieldGroup>
 
       {create.error === null ? null : <Denial error={create.error} />}
 
       <Button
-        className="w-full"
-        size="lg"
-        disabled={!complete}
-        loading={create.isPending}
-        onClick={() => {
-          create.mutate({
-            restaurantId,
-            ...(branchId === null ? {} : { branchId }),
-            food: scores.food,
-            service: scores.service,
-            ambience: scores.ambience,
-            value: scores.value,
-            ...(body.trim() === "" ? {} : { body: body.trim() }),
-            ...(name.trim() === "" ? {} : { authorName: name.trim() }),
-          });
-        }}
+        type="submit"
+        size="touch"
+        className="h-auto min-h-11 w-full whitespace-normal py-2 text-center leading-snug"
+        disabled={missing !== undefined || create.isPending}
       >
-        Send
+        {create.isPending ? <Spinner data-icon="inline-start" /> : null}
+        {create.isPending
+          ? t("common.sending")
+          : missing === undefined
+            ? t("review.send")
+            : t(missing.ask)}
       </Button>
-    </div>
+    </form>
   );
 }

@@ -1,23 +1,31 @@
 /**
- * SOT: payment-handlers, payment-reconcile, refund-handler, webhook-confirmation
+ * SOT: payment-handlers, payment-reconcile, refund-handler, webhook-confirmation, record-cash
  * WHAT   Business rules for taking money and giving it back.
  * WHY    One rule outranks the rest: an order becomes paid because a signature-verified
  *        webhook said so, never because a browser reached a success screen. `create` opens a
- *        payment and marks nothing; `reconcile` is the only path that moves an order.
+ *        payment and marks nothing; `reconcile` is the only path that moves an order on a
+ *        provider's word, and `record_cash` the only one on a cashier's - and only for an
+ *        amount that covers what is still due.
  * HOW    Reconciliation is idempotent. A provider retries a webhook whenever it is unsure,
  *        so arriving twice must be harmless - the second one finds the payment already
  *        captured and returns the same answer instead of paying the order again.
- * WHERE  services/orders/src/payment.adapter.ts, apps/web/src/app/api/webhooks
+ * HOW    The payment and the order it settles are written in one transaction, with the order
+ *        row locked first (the same order every flow here takes its locks in). A provider call
+ *        - opening a checkout, issuing a refund - never happens inside a transaction. A refund
+ *        holds its amount in one short transaction, asks the provider, then records the result
+ *        in another; see `refund` for what a crash in between leaves and how it is reconciled.
+ * WHERE  services/orders/src/payment.adapter.ts, services/orders/src/payment-rules.ts,
+ *        apps/web/src/app/api/webhooks
  */
 import "server-only";
 
 import { ServiceError } from "@foodos/contracts";
 import { handlerFor } from "@foodos/core";
-import { ORDER_TRANSITIONS } from "./constants";
-import { orderService, paymentService } from "./order.service";
+import { inTransaction, orderService, paymentService, type Tx } from "./order.service";
 import { issueRefund, openCheckout } from "./payment.adapter";
-import { asOrderStatusOrThrow, assertTransition } from "./payment.support";
-import type { PaymentRow } from "./schema";
+import { asOrderStatusOrThrow } from "./payment.support";
+import { cashSettlement, rupees, settlementFor } from "./payment-rules";
+import type { OrderRow, PaymentRow } from "./schema";
 
 const PAYMENT_METHODS = ["upi", "card", "netbanking", "wallet", "cash"] as const;
 type PaymentMethod = (typeof PAYMENT_METHODS)[number];
@@ -69,7 +77,8 @@ export const paymentHandlers = [
   /**
    * Opens a payment with the provider and hands back what the client needs to complete it.
    * Note what it does not do: it does not touch the order's status, and it does not trust the
-   * amount from anywhere except the order the server already priced.
+   * amount from anywhere except the order the server already priced. That total already
+   * holds the tip (see order-rules.ts), so the tip is charged without being recomputed here.
    */
   handlerFor("payment", "create", async ({ ctx, input }) => {
     const order = await orderService.byId({ organizationId: ctx.orgId, id: input.orderId });
@@ -133,9 +142,20 @@ type ReconcileInput = {
 };
 
 /**
- * The only path that marks an order paid. Idempotent by inspection rather than by a lock: a
+ * Writes what a payment outcome means for its order, inside the caller's transaction. The
+ * decision is `settlementFor`; this only applies it.
+ */
+async function settle(tx: Tx, order: OrderRow, outcome: "captured" | "failed") {
+  const patch = settlementFor(asOrderStatusOrThrow(order.status), outcome);
+  if (patch === null) return;
+  await orderService.update({ organizationId: order.organizationId, id: order.id, patch }, tx);
+}
+
+/**
+ * The only path that marks an order paid on a provider's word. Idempotent by inspection: a
  * payment already captured is returned unchanged, so a provider retrying its webhook three
- * times pays the order once.
+ * times pays the order once - checked again under the row lock, so two retries arriving
+ * together cannot both get past it.
  */
 async function reconcile(args: { organizationId: string; input: ReconcileInput }) {
   const { organizationId, input } = args;
@@ -161,150 +181,182 @@ async function reconcile(args: { organizationId: string; input: ReconcileInput }
     );
   }
 
-  const updated = await paymentService.update({
-    organizationId,
-    id: existing.id,
-    patch: {
-      status: input.outcome,
-      providerPaymentId: input.providerPaymentId,
-      signatureVerified: true,
-      ...(input.method === undefined ? {} : { method: input.method }),
-    },
-  });
-  if (updated === null) throw new ServiceError("INTERNAL", "The payment was not updated.");
+  return inTransaction(async (tx) => {
+    const order = await orderService.lockById(tx, { organizationId, id: existing.orderId });
+    const current = await paymentService.lockById(tx, { organizationId, id: existing.id });
+    if (current === null) throw new ServiceError("NOT_FOUND", "No payment matches that reference.");
+    if (current.status === "captured") return toPaymentDto(current);
 
-  const order = await orderService.byId({ organizationId, id: existing.orderId });
-  if (order !== null) {
-    const from = asOrderStatusOrThrow(order.status);
-    const to = input.outcome === "captured" ? "paid" : "payment_failed";
-    if (from !== to) {
-      assertTransition(ORDER_TRANSITIONS, from, to, "order");
-      await orderService.update({
+    const updated = await paymentService.update(
+      {
         organizationId,
-        id: order.id,
-        patch: { status: to, paymentStatus: input.outcome === "captured" ? "paid" : "failed" },
-      });
-    }
-  }
+        id: current.id,
+        patch: {
+          status: input.outcome,
+          providerPaymentId: input.providerPaymentId,
+          signatureVerified: true,
+          ...(input.method === undefined ? {} : { method: input.method }),
+        },
+      },
+      tx,
+    );
+    if (updated === null) throw new ServiceError("INTERNAL", "The payment was not updated.");
 
-  return toPaymentDto(updated);
+    if (order !== null) await settle(tx, order, input.outcome);
+    return toPaymentDto(updated);
+  });
 }
 
-/** Cash at the counter. Settled the moment a cashier says it was, because it was. */
-async function recordCash(args: { organizationId: string; orderId: string; amountPaise: number }) {
-  const order = await orderService.byId({
-    organizationId: args.organizationId,
-    id: args.orderId,
-  });
-  if (order === null) throw new ServiceError("NOT_FOUND", "Order not found.");
-
-  const created = await paymentService.create({
-    id: crypto.randomUUID(),
-    organizationId: args.organizationId,
-    orderId: order.id,
-    provider: "cash",
-    providerOrderId: `cash_${order.id}`,
-    providerPaymentId: `cash_${crypto.randomUUID()}`,
-    method: "cash",
-    amountPaise: args.amountPaise,
-    currency: order.currency,
-    status: "captured",
-    /** Cash needs no signature: the counter is the proof, and a human is accountable for it. */
-    signatureVerified: true,
-  });
-  if (created === null) throw new ServiceError("INTERNAL", "The payment was not recorded.");
-
-  const from = asOrderStatusOrThrow(order.status);
-  /**
-   * Paying BEFORE the kitchen touches the order moves it to `paid`, which is what lets staff
-   * accept it. Paying AFTER (the pay-at-the-end flow: accepted, cooked, served, then the bill)
-   * only settles the money: the order keeps the status the floor has already taken it to, so
-   * recording a payment never drags a served order backwards.
-   */
-  const settlesEarly = from === "created" || from === "payment_pending" || from === "payment_failed";
-  if (settlesEarly) {
-    assertTransition(ORDER_TRANSITIONS, from, "paid", "order");
-    await orderService.update({
+/**
+ * Cash at the counter. Settled the moment a cashier says it was, because it was - provided
+ * it covers what is still due (`cashSettlement`), which is the total less what earlier
+ * captured payments already cover, so part on a card and the rest in cash still settles. The
+ * payment records what was due, never more: anything above it went back as change, and the
+ * caller reads the change as what it sent less the payment's amount.
+ *
+ * The order row is locked while that is worked out, so two devices tapping Collect at once
+ * queue: the second finds nothing left to pay instead of recording the bill twice. Paying
+ * before the kitchen touches the order moves it to `paid`; paying after only settles the
+ * money - see `settlementFor`.
+ */
+function recordCash(args: { organizationId: string; orderId: string; amountPaise: number }) {
+  return inTransaction(async (tx) => {
+    const order = await orderService.lockById(tx, {
       organizationId: args.organizationId,
-      id: order.id,
-      patch: { status: "paid", paymentStatus: "paid" },
+      id: args.orderId,
     });
-  } else if (from !== "paid") {
-    await orderService.update({
-      organizationId: args.organizationId,
-      id: order.id,
-      patch: { paymentStatus: "paid" },
-    });
-  }
+    if (order === null) throw new ServiceError("NOT_FOUND", "Order not found.");
 
-  return toPaymentDto(created);
+    const cash = cashSettlement({
+      amountPaise: args.amountPaise,
+      totalPaise: order.totalPaise,
+      coveredPaise: await paymentService.coveredFor(tx, {
+        organizationId: args.organizationId,
+        orderId: order.id,
+      }),
+    });
+
+    const created = await paymentService.create(
+      {
+        id: crypto.randomUUID(),
+        organizationId: args.organizationId,
+        orderId: order.id,
+        provider: "cash",
+        providerOrderId: `cash_${order.id}`,
+        providerPaymentId: `cash_${crypto.randomUUID()}`,
+        method: "cash",
+        amountPaise: cash.recordPaise,
+        currency: order.currency,
+        status: "captured",
+        /** Cash needs no signature: the counter is the proof, and a human is accountable for it. */
+        signatureVerified: true,
+      },
+      tx,
+    );
+    if (created === null) throw new ServiceError("INTERNAL", "The payment was not recorded.");
+
+    await settle(tx, order, "captured");
+    return toPaymentDto(created);
+  });
 }
 
+/**
+ * A refund, in three steps so two at once cannot both spend the same money and no database
+ * transaction is ever held open across the provider call.
+ *
+ *   1. Hold - `reserveRefund` locks the payment, checks what it can still give back (net of
+ *      other holds) and writes a `pending` refund row. A second refund racing this one waits
+ *      on the lock, then sees the hold and is refused with CONFLICT.
+ *   2. Ask the provider, outside any transaction.
+ *   3. Finish - `finishRefund` turns the hold into a refund and updates the payment and the
+ *      order together. Or release - a provider that said no frees the hold (`failed`).
+ *
+ * What can be left behind is a hold and nothing worse: a crash between 1 and 3, a provider
+ * that did not answer (the refund may or may not have happened, so the hold is kept rather
+ * than freed), or a finish that failed after the provider said yes. It is an ord_refund row
+ * with status `pending`, it blocks only its own amount from being refunded again, and no
+ * figure anyone reads counts it as refunded. Reconcile it against the provider's record of
+ * the payment's refunds (for Razorpay, the payment's refund list): refunded there, finish it;
+ * not refunded, release it. A cash refund cannot be left pending - the provider step for cash
+ * is a no-op that always answers.
+ */
 async function refund(args: {
   organizationId: string;
   id: string;
   amountPaise: number;
   reason: string;
 }) {
-  const existing = await paymentService.byId({
+  const hold = await paymentService.reserveRefund({
     organizationId: args.organizationId,
-    id: args.id,
+    paymentId: args.id,
+    amountPaise: args.amountPaise,
+    reason: args.reason,
   });
-  if (existing === null) throw new ServiceError("NOT_FOUND", "Payment not found.");
-  if (existing.status !== "captured") {
-    throw new ServiceError("CONFLICT", "Only a captured payment can be refunded.");
-  }
-
-  const remaining = existing.amountPaise - existing.refundedPaise;
-  if (args.amountPaise > remaining) {
+  if (hold.kind === "missing") throw new ServiceError("NOT_FOUND", "Payment not found.");
+  if (hold.kind === "refused") {
     throw new ServiceError(
       "CONFLICT",
-      `Only ₹${(remaining / 100).toFixed(2)} of this payment is left to refund.`,
+      hold.payment.status === "captured"
+        ? `Only ${rupees(hold.refundablePaise)} of this payment is left to refund.`
+        : "Only a captured payment can be refunded.",
     );
   }
 
-  const providerRefundId = await issueRefund({
-    provider: existing.provider,
-    providerPaymentId: existing.providerPaymentId,
+  const providerRefundId = await askProvider(args.organizationId, hold.refundId, {
+    provider: hold.payment.provider,
+    providerPaymentId: hold.payment.providerPaymentId,
     amountPaise: args.amountPaise,
   });
 
-  await paymentService.addRefund({
-    id: crypto.randomUUID(),
+  const updated = await finishOrHold({
     organizationId: args.organizationId,
-    paymentId: existing.id,
-    orderId: existing.orderId,
-    amountPaise: args.amountPaise,
-    reason: args.reason,
-    status: "processed",
+    refundId: hold.refundId,
+    orderId: hold.payment.orderId,
     providerRefundId,
   });
-
-  const updated = await paymentService.bumpRefunded({
-    organizationId: args.organizationId,
-    id: existing.id,
-    amountPaise: args.amountPaise,
-  });
-  if (updated === null) throw new ServiceError("INTERNAL", "The refund was not recorded.");
-
-  const fullyRefunded = updated.refundedPaise >= updated.amountPaise;
-  await paymentService.update({
-    organizationId: args.organizationId,
-    id: existing.id,
-    patch: { status: fullyRefunded ? "refunded" : "captured" },
-  });
-
-  const order = await orderService.byId({
-    organizationId: args.organizationId,
-    id: existing.orderId,
-  });
-  if (order !== null) {
-    await orderService.update({
-      organizationId: args.organizationId,
-      id: order.id,
-      patch: { paymentStatus: fullyRefunded ? "refunded" : "partially_refunded" },
-    });
-  }
-
+  if (updated === null) throw new ServiceError("CONFLICT", "This refund was already settled.");
   return toPaymentDto(updated);
+}
+
+/**
+ * Step three. The provider has already refunded by now, so a failure here leaves the hold
+ * pending - still blocking its amount, reconciled later - and says so, rather than reporting
+ * a refund that did happen as one that did not.
+ */
+async function finishOrHold(args: Parameters<typeof paymentService.finishRefund>[0]) {
+  try {
+    return await paymentService.finishRefund(args);
+  } catch (error) {
+    console.error("[orders] refund issued by the provider but not recorded", args.refundId, error);
+    throw new ServiceError(
+      "INTERNAL",
+      "The refund went through with the provider but could not be recorded. It is held as pending until it is reconciled.",
+    );
+  }
+}
+
+/**
+ * Step two. A refusal the provider stated (a ServiceError from the adapter) frees the hold and
+ * passes the refusal on. Anything else - the request failed in flight - may or may not have
+ * refunded, so the hold stays pending for reconciliation rather than freeing money that might
+ * already have gone back.
+ */
+async function askProvider(
+  organizationId: string,
+  refundId: string,
+  request: Parameters<typeof issueRefund>[0],
+): Promise<string | null> {
+  try {
+    return await issueRefund(request);
+  } catch (error) {
+    if (error instanceof ServiceError) {
+      await paymentService.releaseRefund({ organizationId, refundId });
+      throw error;
+    }
+    console.error("[orders] no answer from the provider for refund", refundId, error);
+    throw new ServiceError(
+      "SERVICE_UNAVAILABLE",
+      "The payment provider did not answer. The refund is held as pending until it is checked with the provider.",
+    );
+  }
 }

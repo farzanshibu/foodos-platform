@@ -10,6 +10,7 @@
 export * from "./contracts";
 export * from "./envelope";
 export * from "./errors";
+export * from "./phone";
 export * from "./resources/audit.contract";
 export * from "./resources/billing.contract";
 export * from "./resources/catalog.contract";

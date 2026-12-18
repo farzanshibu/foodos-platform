@@ -2,14 +2,18 @@
  * SOT: manage-more, mobile-overflow
  * WHAT   Everything the phone's bottom bar does not have room for.
  * WHY    The bottom bar carries the four things somebody does mid-shift. This is the rest of
- *        the sidebar, rendered as a list a thumb can hit, gated by exactly the same registry
- *        decisions - so nothing appears here that would redirect on arrival.
+ *        the sidebar, rendered as a grid of rows a thumb can hit, gated by exactly the same
+ *        registry decisions - so nothing appears here that would redirect on arrival.
+ * HOW    A server component end to end: the grant and the entitlements are read here, and
+ *        every row is a plain link, so nothing on this page hydrates.
  * WHERE  apps/web/src/components/mobile-nav.tsx, apps/web/src/app/(dashboard)/layout.tsx
  */
 import { identify } from "@foodos/auth";
 import { NAV_GROUPS, navFor } from "@foodos/registry";
-import { Card, CardContent } from "@foodos/ui/card";
-import { ChevronRight, Lock } from "lucide-react";
+import { Badge } from "@foodos/ui/badge";
+import { Item, ItemActions, ItemContent, ItemTitle } from "@foodos/ui/item";
+import { ArrowRight01Icon, SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -17,8 +21,6 @@ import { redirect } from "next/navigation";
 import { route } from "@/components/nav-links";
 import { PageShell } from "@/features/manage/page-shell";
 import { gatewayDeps } from "@/gateway/deps";
-
-export const dynamic = "force-dynamic";
 
 export default async function ManageMorePage() {
   const identity = await identify(await headers());
@@ -36,42 +38,48 @@ export default async function ManageMorePage() {
 
   return (
     <PageShell title="Everything else" description="Everything the bottom bar has no room for.">
-      {/* Grouped rows in one card per section, not a card per link. Forty identical cards
-          is a wall to scroll past; a divided list is the shape a phone settings screen has
-          for the same reason - the eye reads the group heading and skips the rest. */}
-      <div className="space-y-5">
+      {/* Grouped, not one long run: the eye reads the group heading and skips the rest, the
+          way a phone's settings screen is read. Each row is the whole target. */}
+      <div className="flex flex-col gap-6">
         {sections.map((section) => (
-          <section key={section.group} className="space-y-1.5">
-            <h2 className="px-1 font-medium text-2xs text-muted-foreground uppercase tracking-[0.08em]">
+          <section key={section.group} className="flex flex-col gap-2">
+            <h2 className="px-1 font-medium text-muted-foreground text-xs uppercase tracking-[0.08em]">
               {section.group}
             </h2>
-            <Card>
-              <CardContent className="p-0">
-                <ul className="divide-y divide-border">
-                  {section.items.map((item) => (
-                    <li key={item.href}>
-                      <Link
-                        href={route(item.href)}
-                        className="flex min-h-12 items-center justify-between gap-3 px-4 py-3 text-sm transition-colors duration-150 active:bg-secondary"
-                      >
-                        <span className="truncate text-foreground">{item.label}</span>
-                        {item.locked ? (
-                          <span className="flex shrink-0 items-center gap-1 text-muted-foreground text-xs">
-                            <Lock className="size-3.5" aria-hidden="true" />
-                            Upgrade
-                          </span>
-                        ) : (
-                          <ChevronRight
-                            className="size-4 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {section.items.map((item) => (
+                <li key={item.href}>
+                  <Item
+                    variant="outline"
+                    className="h-full"
+                    render={<Link href={route(item.href)} />}
+                  >
+                    <ItemContent>
+                      <ItemTitle>{item.label}</ItemTitle>
+                    </ItemContent>
+                    <ItemActions>
+                      {item.locked ? (
+                        <Badge variant="outline">
+                          <HugeiconsIcon
+                            icon={SquareLock02Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
                           />
-                        )}
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </CardContent>
-            </Card>
+                          Upgrade
+                        </Badge>
+                      ) : (
+                        <HugeiconsIcon
+                          icon={ArrowRight01Icon}
+                          strokeWidth={2}
+                          className="size-4 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </ItemActions>
+                  </Item>
+                </li>
+              ))}
+            </ul>
           </section>
         ))}
       </div>

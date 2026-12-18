@@ -153,9 +153,6 @@ async function refuseIfThrottled(
 ): Promise<void> {
   const key = scanKey(caller, resource, operation);
 
-  const volume = await rateLimit({ key, ...RESOURCES[resource].rateLimit });
-  if (!volume.ok) throw refusal();
-
   /**
    * Both budgets are declared on the resource - `rateLimit` charged per call, `failureRateLimit`
    * per proved-wrong attempt - so moving either is a registry edit and nothing else. They
@@ -165,14 +162,21 @@ async function refuseIfThrottled(
    * evidence where the input is a secret, and `qrSession` is the one place it is.
    */
   const budget = failureLimitFor(resource);
-  if (budget === null) return;
 
   /**
-   * Read, not charged. `rateLimitStanding` exists for exactly this: spending from the
-   * failure bucket to find out how full it is would make it a second attempt limit.
+   * Asked together, because neither answer depends on the other: one charges the volume
+   * bucket, the other only READS the failure bucket (`rateLimitStanding` exists for exactly
+   * this - spending from it to find out how full it is would make it a second attempt
+   * limit). Asked one after the other they were two sequential round trips to the limiter
+   * on every scan in the estate; the outcome is identical either way, because the volume
+   * bucket is charged whether or not the failure bucket then refuses.
    */
-  const failures = await rateLimitStanding({ key: `${key}:failed`, ...budget });
-  if (!failures.ok) throw refusal();
+  const [volume, failures] = await Promise.all([
+    rateLimit({ key, ...RESOURCES[resource].rateLimit }),
+    budget === null ? null : rateLimitStanding({ key: `${key}:failed`, ...budget }),
+  ]);
+  if (!volume.ok) throw refusal();
+  if (failures !== null && !failures.ok) throw refusal();
 }
 
 /**

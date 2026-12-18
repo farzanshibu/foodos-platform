@@ -13,9 +13,9 @@
  */
 import {
   boolean,
+  customType,
   index,
   integer,
-  jsonb,
   numeric,
   pgTable,
   smallint,
@@ -23,6 +23,23 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+
+/**
+ * JSONB that is parsed exactly once.
+ *
+ * node-postgres already turns a jsonb column into a JS value before drizzle sees it, and
+ * drizzle's own `jsonb` then runs `JSON.parse` again on anything that came back as a string.
+ * A text parameter holding "2", "true" or "null" was stored correctly - as a JSON string - and
+ * read back as the number 2, the boolean true or null: a "text" value failing its own type,
+ * and a filter on "2" that could never match. This reads the driver's value as it is and
+ * writes JSON text exactly as drizzle's `jsonb` does, so the stored form is unchanged -
+ * nothing already written needs migrating, and drizzle-kit still sees a plain `jsonb` column.
+ * `unknown` because this is the parse boundary: floor.handlers.ts `readValue` narrows it.
+ */
+const jsonValue = customType<{ data: unknown; driverData: unknown }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => JSON.stringify(value),
+});
 
 export const section = pgTable(
   "flr_section",
@@ -84,6 +101,11 @@ export const place = pgTable(
      * uniqueness in this table, exactly as it did before.
      */
     index("flr_place_grid_idx").on(table.branchId, table.rowLabel, table.columnNumber),
+    /**
+     * Places per section - the counts on the section list - and the SET NULL a section delete
+     * cascades into. Every other index here leads with the branch or the org, not the section.
+     */
+    index("flr_place_section_idx").on(table.sectionId),
   ],
 );
 
@@ -126,7 +148,7 @@ export const placeParameterValue = pgTable(
       .notNull()
       .references(() => parameterDefinition.id, { onDelete: "cascade" }),
     /** JSONB because one column has to hold a string, a number, a boolean or a list. */
-    value: jsonb("value").notNull(),
+    value: jsonValue("value").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },

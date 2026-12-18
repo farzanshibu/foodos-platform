@@ -12,15 +12,27 @@
  * HOW    Only the geometry is reproduced here, never the design's own colours: the card is
  *        drawn in shadcn tokens so it stays readable in light, dim and dark, and the ink
  *        that actually gets printed lives inside the artwork.
+ * HOW    A client component so the page's own words follow the language chosen in the header
+ *        (the page wraps it in the guest locale provider, seeded from the request). The
+ *        design's headline, footer and name are the customer's and stay as typed.
  * WHERE  apps/web/src/app/c/[slug]/page.tsx, services/qr/src/card.handlers.ts
  */
+"use client";
+
 import type { OutputOf } from "@foodos/contracts";
+import { Alert, AlertDescription, AlertTitle } from "@foodos/ui/alert";
+import { Badge } from "@foodos/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@foodos/ui/card";
 import { cn } from "@foodos/ui/lib/utils";
+import { ImageNotFound01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import Image from "next/image";
 
 import { CardActions } from "@/features/qr/card-actions";
-import { type CardTemplate, templateOf } from "@/features/qr/card-templates";
-import { ThemeToggle } from "@/features/table/theme";
+import { type CardTemplate, type CardTemplateKey, templateOf } from "@/features/qr/card-templates";
+import { GuestThemeToggle, LanguageMenu } from "@/features/table/guest-chrome";
+import { useCopy } from "@/features/table/i18n/locale-provider";
+import type { PlainKey } from "@/features/table/i18n/translate";
 
 type CardDesign = OutputOf<"cardDesign", "read">["items"][number];
 type QrPosition = CardDesign["theme"]["qr"]["position"];
@@ -54,11 +66,31 @@ function orderClass(position: QrPosition): string {
   }
 }
 
+/**
+ * A template's name in the visitor's language. The geometry stays in card-templates.ts, which
+ * the dashboard's designer shares; only these words are the hosted page's own.
+ */
+function templateName(key: CardTemplateKey): PlainKey {
+  switch (key) {
+    case "table_tent":
+      return "card.tableTent";
+    case "sticker":
+      return "card.sticker";
+    case "poster":
+      return "card.poster";
+    case "counter_card":
+      return "card.counterCard";
+  }
+}
+
 /** A design that has never been rendered, or one edited since it was. Both are ordinary. */
 function ArtworkPending() {
+  const { t } = useCopy();
   return (
     <div className="flex size-full items-center justify-center rounded-sm border border-border border-dashed">
-      <span className="px-1 text-[0.6rem] text-muted-foreground leading-tight">No artwork yet</span>
+      <span className="px-1 text-[0.6rem] text-muted-foreground leading-snug">
+        {t("card.noArtwork")}
+      </span>
     </div>
   );
 }
@@ -72,6 +104,7 @@ function CardSheet({
   template: CardTemplate;
   artwork: string | null;
 }) {
+  const { t } = useCopy();
   const { theme } = design;
   const qrWidth = Math.min(80, Math.round((theme.qr.sizeMm / template.widthMm) * 100));
 
@@ -102,7 +135,7 @@ function CardSheet({
           ) : (
             <Image
               src={artwork}
-              alt={`Printable code for ${design.name}`}
+              alt={t("card.artworkAlt", { name: design.name })}
               fill
               unoptimized
               sizes="240px"
@@ -112,9 +145,9 @@ function CardSheet({
         </div>
 
         {theme.showPlaceLabel ? (
-          <p className="rounded-sm border border-border border-dashed px-2 py-0.5 text-[0.6rem] text-muted-foreground uppercase tracking-wide">
-            Table label
-          </p>
+          <Badge variant="outline" className="uppercase tracking-wide">
+            {t("card.tableLabel")}
+          </Badge>
         ) : null}
         {theme.footer === null ? null : (
           <p className="text-[0.6rem] text-muted-foreground">{theme.footer}</p>
@@ -125,26 +158,35 @@ function CardSheet({
 }
 
 function Facts({ design, template }: { design: CardDesign; template: CardTemplate }) {
+  const { t } = useCopy();
   const rows: readonly (readonly [string, string])[] = [
-    ["Template", template.label],
-    ["Prints at", `${String(template.widthMm)} × ${String(template.heightMm)} mm`],
-    ["Code size", `${String(design.theme.qr.sizeMm)} mm`],
-    ["Opens", design.requestTypeId === null ? "The menu" : "A request"],
+    [t("card.template"), t(templateName(template.key))],
+    [t("card.printsAt"), t("card.size", { width: template.widthMm, height: template.heightMm })],
+    [t("card.codeSize"), t("card.mm", { size: design.theme.qr.sizeMm })],
+    [t("card.opens"), design.requestTypeId === null ? t("card.opensMenu") : t("card.opensRequest")],
   ];
 
   return (
-    <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 print:hidden">
-      {rows.map(([label, value]) => (
-        <div key={label} className="flex justify-between gap-3 border-border border-b py-1">
-          <dt className="text-muted-foreground">{label}</dt>
-          <dd className="text-foreground">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <Card size="sm" className="print:hidden">
+      <CardHeader>
+        <CardTitle>{t("card.printDetails")}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex justify-between gap-3">
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="font-medium text-foreground tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
   );
 }
 
 export function HostedCard({ design }: { design: CardDesign }) {
+  const { t } = useCopy();
   const template = templateOf(design.template);
   const artwork = svgDataUri(design.renderedSvg);
 
@@ -152,22 +194,29 @@ export function HostedCard({ design }: { design: CardDesign }) {
     <main className="min-h-dvh bg-background">
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-6">
         <header className="flex flex-wrap items-start justify-between gap-3 print:hidden">
-          <div className="min-w-0 space-y-1">
-            <p className="text-muted-foreground text-xs uppercase tracking-wide">Printable card</p>
-            <h1 className="truncate font-semibold text-foreground text-xl">{design.name}</h1>
+          <div className="flex min-w-0 flex-col gap-1">
+            <p className="text-muted-foreground text-xs uppercase tracking-wide">
+              {t("card.printable")}
+            </p>
+            <h1 className="truncate font-semibold text-foreground text-xl leading-normal">
+              {design.name}
+            </h1>
           </div>
-          {/* The same three themes as the guest surface: a pass is bright, an office is not. */}
-          <ThemeToggle className="shrink-0" />
+          <div className="flex shrink-0 items-center gap-1">
+            <LanguageMenu />
+            {/* The same three themes as the guest surface: a pass is bright, an office is not. */}
+            <GuestThemeToggle />
+          </div>
         </header>
 
         <CardSheet design={design} template={template} artwork={artwork} />
 
         {artwork === null ? (
-          <p className="text-muted-foreground text-sm print:hidden">
-            No artwork has been produced for this design yet. Rendering runs as a command off the
-            request path, and editing a design clears whatever was rendered from the old one, so a
-            card that has just been changed waits here too.
-          </p>
+          <Alert variant="info" className="print:hidden">
+            <HugeiconsIcon icon={ImageNotFound01Icon} strokeWidth={2} />
+            <AlertTitle>{t("card.noArtwork")}</AlertTitle>
+            <AlertDescription>{t("card.pending")}</AlertDescription>
+          </Alert>
         ) : null}
 
         <Facts design={design} template={template} />

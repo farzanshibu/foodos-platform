@@ -12,6 +12,7 @@
  *        `_paise` so a column that is money is unmistakable at a glance.
  * WHERE  services/catalog/src/*.service.ts
  */
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -129,6 +130,12 @@ export const branchHours = pgTable(
 
 /* ── Menu ────────────────────────────────────────────────────────────────── */
 
+/**
+ * At most one default menu per restaurant, enforced by the database. Named once because the
+ * menu service recognises a promotion that lost a race by this constraint's name.
+ */
+export const ONE_DEFAULT_MENU_INDEX = "cat_menu_one_default_idx";
+
 export const menu = pgTable(
   "cat_menu",
   {
@@ -147,7 +154,16 @@ export const menu = pgTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
-  (table) => [index("cat_menu_org_idx").on(table.organizationId, table.restaurantId)],
+  (table) => [
+    index("cat_menu_org_idx").on(table.organizationId, table.restaurantId),
+    /**
+     * "Default" is a property of the restaurant - every branch resolves the same master menu -
+     * so the scope is the restaurant, matching what a promotion demotes. Two promotions that
+     * each demoted the others before either committed used to leave two defaults standing;
+     * with this, the second one's write fails and the menu service runs it again.
+     */
+    uniqueIndex(ONE_DEFAULT_MENU_INDEX).on(table.restaurantId).where(sql`${table.isDefault}`),
+  ],
 );
 
 export const menuCategory = pgTable(

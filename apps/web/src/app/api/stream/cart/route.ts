@@ -18,10 +18,6 @@ import type { NextRequest } from "next/server";
 import { identifyGuest } from "@/gateway/guest-session";
 import { api } from "@/trpc/server";
 
-/** NATS speaks TCP, which the edge runtime cannot. */
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
-
 /**
  * Long enough to be quiet, short enough to beat the idle timeout of the proxies that sit in
  * front of this in practice - most cut an idle connection at 60 seconds. A comment line is

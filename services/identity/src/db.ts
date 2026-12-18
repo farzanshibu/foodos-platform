@@ -5,3 +5,9 @@ import { createDb } from "@foodos/db";
 import * as schema from "./schema";
 
 export const db = createDb(schema);
+
+/**
+ * An open transaction, derived from the client rather than spelled out from drizzle's
+ * generics, so it can never disagree with the schema `db` was built over.
+ */
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];

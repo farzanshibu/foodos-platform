@@ -33,7 +33,7 @@ import {
   trialOffer,
   usageLabel,
 } from "@foodos/registry";
-import { closeConnection, consume, serveRpc } from "@foodos/transport";
+import { consume, installShutdown, serveRpc } from "@foodos/transport";
 
 const secret = env.envelopeSecret();
 
@@ -101,15 +101,19 @@ async function main() {
       queue: queueGroup("billing"),
       handler: (raw, subject) => runtime.handle(raw, subject),
       unreadable: runtime.unreadable,
+      overloaded: (raw) => runtime.overloaded(raw),
     });
     console.info(`[billing] serving ${route.subject}`);
   }
 
   // Metering. Anything the registry marks `consumes` is counted when it actually happened.
-  void consume({
+  await consume({
     stream: "EVT",
     durable: "billing-meter",
     filterSubject: "evt.>",
+    // Order-free: each track is an independent increment carrying its own idempotency key,
+    // and most events are skipped before any vendor call. Four overlap the vendor's latency.
+    concurrency: 4,
     handler: defineConsumer({ secret }, async ({ meta, payload }) => {
       // meta.resource and meta.operation were narrowed by the envelope schema, so this
       // needs a guard rather than a cast.
@@ -137,5 +141,8 @@ main().catch((error) => {
   process.exit(1);
 });
 
-process.on("SIGINT", () => void closeConnection().then(() => process.exit(0)));
-process.on("SIGTERM", () => void closeConnection().then(() => process.exit(0)));
+/**
+ * SIGTERM drains every subscription and consumer, waits for their in-flight work, then
+ * closes the database pool and the bus. See packages/transport/src/lifecycle.ts.
+ */
+installShutdown();

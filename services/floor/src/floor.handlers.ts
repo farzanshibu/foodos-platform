@@ -6,11 +6,13 @@
  *        that type here. Without this the generic engine is just a JSONB column.
  * HOW    A guest sees customer-visible parameters only. The internal ones - "VIP booth",
  *        "staff table" - never leave this service on a guest's request.
- * WHERE  services/floor/src/floor.service.ts
+ * HOW    A grid's aisles and gaps are expanded by the contract's `gridSpots`, never here, so
+ *        the preview a manager approved and the rows this writes cannot disagree.
+ * WHERE  services/floor/src/floor.service.ts, packages/contracts/src/resources/floor.contract.ts
  */
 import "server-only";
 
-import { type InputOf, placeHoldsAParty, ServiceError } from "@foodos/contracts";
+import { gridSpots, type InputOf, placeHoldsAParty, ServiceError } from "@foodos/contracts";
 import { handlerFor, type ServiceContext, serviceCall } from "@foodos/core";
 import { env } from "@foodos/env";
 
@@ -157,15 +159,34 @@ const toDefinitionDto = (row: ParameterDefinitionRow) => ({
   createdAt: row.createdAt,
 });
 
-const toSectionDto = (row: SectionRow, placeCount: number) => ({
-  id: row.id,
-  branchId: row.branchId,
-  name: row.name,
-  floor: row.floor,
-  sortOrder: row.sortOrder,
-  placeCount,
-  createdAt: row.createdAt,
-});
+type SectionCount = { sectionId: string; kind: string; value: number };
+
+/**
+ * One section's places, split by kind. A stored kind the contract does not know is counted as
+ * a table, exactly as `asKind` reads it everywhere else, so the two numbers always add up to
+ * `placeCount`.
+ */
+function countsFor(sectionId: string, counts: readonly SectionCount[]) {
+  const countsByKind: Record<PlaceKind, number> = { table: 0, seat: 0 };
+  for (const entry of counts) {
+    if (entry.sectionId === sectionId) countsByKind[asKind(entry.kind)] += entry.value;
+  }
+  return countsByKind;
+}
+
+const toSectionDto = (row: SectionRow, counts: readonly SectionCount[]) => {
+  const countsByKind = countsFor(row.id, counts);
+  return {
+    id: row.id,
+    branchId: row.branchId,
+    name: row.name,
+    floor: row.floor,
+    sortOrder: row.sortOrder,
+    placeCount: countsByKind.table + countsByKind.seat,
+    countsByKind,
+    createdAt: row.createdAt,
+  };
+};
 
 /** Validates a whole assignment set against its definitions before any of it is written. */
 async function checkedAssignments(
@@ -265,7 +286,7 @@ export const placeHandlers = [
     const entries =
       input.parameters === undefined ? [] : await checkedAssignments(ctx.orgId, input.parameters);
 
-    const updated = await placeService.update({
+    const updated = await placeService.updateWithParameters({
       organizationId: ctx.orgId,
       id: input.id,
       patch: {
@@ -278,12 +299,10 @@ export const placeHandlers = [
         ...set(input.columnNumber, "columnNumber"),
         ...set(input.isActive, "isActive"),
       },
+      entries,
     });
     if (updated === null) throw new ServiceError("NOT_FOUND", "Table not found.");
 
-    if (entries.length > 0) {
-      await parameterService.assign({ organizationId: ctx.orgId, placeId: input.id, entries });
-    }
     const [decorated] = await decorateTables({
       organizationId: ctx.orgId,
       rows: [updated],
@@ -309,28 +328,29 @@ async function createOnePlace(organizationId: string, input: CreateOneInput) {
     label: input.label,
   });
   if (clash !== null) {
-    throw new ServiceError("CONFLICT", `This branch already has a table ${input.label}.`);
+    throw new ServiceError("CONFLICT", `This branch already has a ${input.kind} ${input.label}.`);
   }
   const entries = await checkedAssignments(organizationId, input.parameters);
 
-  const id = crypto.randomUUID();
-  const created = await placeService.create({
-    id,
-    organizationId,
-    branchId: input.branchId,
-    sectionId: input.sectionId ?? null,
-    kind: input.kind,
-    label: input.label,
-    capacity: input.capacity,
-    shape: input.shape,
-    rowLabel: input.rowLabel ?? null,
-    columnNumber: input.columnNumber ?? null,
-    positionX: input.positionX == null ? null : String(input.positionX),
-    positionY: input.positionY == null ? null : String(input.positionY),
-  });
+  const created = await placeService.createWithParameters(
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      branchId: input.branchId,
+      sectionId: input.sectionId ?? null,
+      kind: input.kind,
+      label: input.label,
+      capacity: input.capacity,
+      shape: input.shape,
+      rowLabel: input.rowLabel ?? null,
+      columnNumber: input.columnNumber ?? null,
+      positionX: input.positionX == null ? null : String(input.positionX),
+      positionY: input.positionY == null ? null : String(input.positionY),
+    },
+    entries,
+  );
   if (created === null) throw new ServiceError("INTERNAL", "The table was not created.");
 
-  await parameterService.assign({ organizationId, placeId: id, entries });
   const [decorated] = await decorateTables({
     organizationId,
     rows: [created],
@@ -341,18 +361,22 @@ async function createOnePlace(organizationId: string, input: CreateOneInput) {
 }
 
 /**
- * Every place a grid asks for, deduplicated by label. A row list that repeats a letter would
- * otherwise ask for the same seat twice in one statement, and the unique index would refuse
- * the whole insert rather than the duplicate.
+ * Every seat a grid asks for, deduplicated by label. The expansion itself - aisles shifting
+ * the physical column, gaps leaving one empty, labels counting seats only - is the contract's
+ * `gridSpots`, the same function the browser's preview draws, so what the operator approved
+ * is what is written. The dedupe stays here because it is about the unique index: two rows
+ * whose prefixed labels collide would otherwise ask for the same seat twice in one statement,
+ * and the index would refuse the whole insert rather than the duplicate.
  */
 function gridPlaces(input: CreateGridInput) {
   const wanted = new Map<string, { label: string; rowLabel: string; columnNumber: number }>();
-  for (const row of input.rows) {
-    for (let offset = 0; offset < input.columns; offset += 1) {
-      const columnNumber = input.startColumn + offset;
-      const label = `${input.labelPrefix}${row}${columnNumber}`;
-      if (!wanted.has(label)) wanted.set(label, { label, rowLabel: row, columnNumber });
-    }
+  for (const spot of gridSpots(input)) {
+    if (spot.label === null || wanted.has(spot.label)) continue;
+    wanted.set(spot.label, {
+      label: spot.label,
+      rowLabel: spot.rowLabel,
+      columnNumber: spot.columnNumber,
+    });
   }
   return [...wanted.values()];
 }
@@ -366,12 +390,34 @@ async function createPlaceGrid(organizationId: string, input: CreateGridInput) {
   const entries = await checkedAssignments(organizationId, input.parameters);
   const wanted = gridPlaces(input);
 
-  const created = await placeService.createMany(
-    wanted.map((seat) => ({
+  /**
+   * A label already in THIS section is a re-run and is skipped below. One standing anywhere
+   * else in the branch is a second screen laid out with the first one's letters, and skipping
+   * it would leave this screen with holes nobody asked for - so the grid is refused whole,
+   * before anything is written, and the refusal says which labels and what fixes it.
+   */
+  const sectionId = input.sectionId ?? null;
+  const standing = await placeService.byLabels({
+    organizationId,
+    branchId: input.branchId,
+    labels: wanted.map((seat) => seat.label),
+  });
+  const elsewhere = standing.filter((row) => row.sectionId !== sectionId).map((row) => row.label);
+  if (elsewhere.length > 0) {
+    const named = elsewhere.slice(0, 5).join(", ");
+    throw new ServiceError(
+      "CONFLICT",
+      `${String(elsewhere.length)} of these labels are already used elsewhere in this branch (${named}${elsewhere.length > 5 ? ", ..." : ""}). Give this layout a label prefix.`,
+    );
+  }
+
+  const created = await placeService.createManyWithParameters({
+    organizationId,
+    values: wanted.map((seat) => ({
       id: crypto.randomUUID(),
       organizationId,
       branchId: input.branchId,
-      sectionId: input.sectionId ?? null,
+      sectionId,
       kind: input.kind,
       label: seat.label,
       capacity: input.capacity,
@@ -379,13 +425,8 @@ async function createPlaceGrid(organizationId: string, input: CreateGridInput) {
       rowLabel: seat.rowLabel,
       columnNumber: seat.columnNumber,
     })),
-  );
-
-  if (entries.length > 0) {
-    for (const row of created) {
-      await parameterService.assign({ organizationId, placeId: row.id, entries });
-    }
-  }
+    entries,
+  });
 
   const made = new Set(created.map((row) => row.label));
   const places =
@@ -431,22 +472,24 @@ async function floorAction(ctx: ServiceContext, input: ManageInput) {
   }
 
   if (input.action === "move") {
-    let changed = 0;
-    for (const position of input.positions) {
-      const updated = await placeService.update({
-        organizationId,
+    const changed = await placeService.moveMany({
+      organizationId,
+      positions: input.positions.map((position) => ({
         id: position.id,
-        patch: { positionX: String(position.positionX), positionY: String(position.positionY) },
-      });
-      if (updated !== null) changed += 1;
-    }
+        positionX: String(position.positionX),
+        positionY: String(position.positionY),
+      })),
+    });
     return { changed };
   }
 
+  /**
+   * Every table and every value in one transaction - all assigned, or none. A table or a
+   * parameter that is not this organisation's refuses the whole request (NOT_FOUND) rather
+   * than being skipped, so `changed` is always every id that was asked for.
+   */
   const entries = await checkedAssignments(organizationId, input.parameters);
-  for (const placeId of input.ids) {
-    await parameterService.assign({ organizationId, placeId, entries });
-  }
+  await parameterService.assign({ organizationId, placeIds: input.ids, entries });
   return { changed: input.ids.length };
 }
 
@@ -463,12 +506,25 @@ export const sectionHandlers = [
       sectionIds: page.items.map((row) => row.id),
     });
     return {
-      items: page.items.map((row) => toSectionDto(row, counts.get(row.id) ?? 0)),
+      items: page.items.map((row) => toSectionDto(row, counts)),
       nextCursor: page.nextCursor,
     };
   }),
 
   handlerFor("section", "create", async ({ ctx, input }) => {
+    /**
+     * The unique index would refuse this anyway, as a database error nobody can act on. Asked
+     * first so a second "Screen 1" in the same branch is a sentence that names the clash.
+     */
+    const clash = await sectionService.byName({
+      organizationId: ctx.orgId,
+      branchId: input.branchId,
+      name: input.name,
+      floor: input.floor,
+    });
+    if (clash !== null) {
+      throw new ServiceError("CONFLICT", `This branch already has a section called ${input.name}.`);
+    }
     const created = await sectionService.create({
       id: crypto.randomUUID(),
       organizationId: ctx.orgId,
@@ -478,7 +534,7 @@ export const sectionHandlers = [
       sortOrder: input.sortOrder,
     });
     if (created === null) throw new ServiceError("INTERNAL", "The section was not created.");
-    return toSectionDto(created, 0);
+    return toSectionDto(created, []);
   }),
 
   handlerFor("section", "update", async ({ ctx, input }) => {
@@ -496,7 +552,7 @@ export const sectionHandlers = [
       organizationId: ctx.orgId,
       sectionIds: [updated.id],
     });
-    return toSectionDto(updated, counts.get(updated.id) ?? 0);
+    return toSectionDto(updated, counts);
   }),
 
   handlerFor("section", "delete", async ({ ctx, input }) => {

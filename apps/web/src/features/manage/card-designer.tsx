@@ -1,293 +1,305 @@
 /**
- * SOT: card-designer, printable-card, request-card-design, card-preview
+ * SOT: card-designer, printable-card, request-card-design
  * WHAT   Designing the cards that go on tables and counters: the words, the colours, and the
  *        code that makes them work.
  * WHY    Attaching a request type mints the authoritative QR on the server when the design is
  *        saved. Nothing here invents a token, because a code the server will not recognise is
  *        a code that opens an error page on something already printed.
- * HOW    The preview is drawn at the template's true millimetre proportions, so what is on
- *        screen is the shape that comes out of the printer - and the minimum QR size for each
- *        template is enforced by the qr service, not suggested here.
- * WHERE  services/qr/src/card.handlers.ts
+ * HOW    The screen is the list of designs; a new one is drawn in a side panel whose form and
+ *        preview (card-design-editor.tsx) are loaded with next/dynamic the first time it
+ *        opens. Rendering is a command - the artwork is collected from the design once the qr
+ *        service has produced it, so the row says whether it is ready.
+ * HOW    A design carries ONE code, so it is the lobby poster or the counter card, never the
+ *        card on seat H14. Per-place codes - a whole cinema screen of them - print as sheets
+ *        from the QR codes screen, filtered to that screen; this page says so and links there.
+ * WHERE  services/qr/src/card.handlers.ts, apps/web/src/features/manage/card-design-editor.tsx
  */
 "use client";
 
-import { SkeletonRows } from "@foodos/ui/skeleton";
 import type { OutputOf } from "@foodos/contracts";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@foodos/ui/alert";
 import { Badge } from "@foodos/ui/badge";
 import { Button } from "@foodos/ui/button";
-import { Card, CardContent } from "@foodos/ui/card";
 import { Denial } from "@foodos/ui/denial";
-import { Gate } from "@foodos/ui/gate";
-import { cn } from "@foodos/ui/lib/utils";
+import { DropdownMenuGroup, DropdownMenuItem } from "@foodos/ui/dropdown-menu";
+import { Gate, useAccess } from "@foodos/ui/gate";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@foodos/ui/item";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@foodos/ui/sheet";
+import { Skeleton } from "@foodos/ui/skeleton";
+import { toast } from "@foodos/ui/toast";
+import {
+  Add01Icon,
+  Delete02Icon,
+  Link01Icon,
+  PaintBrush01Icon,
+  PrinterIcon,
+  QrCode01Icon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useState } from "react";
 
-import { controlClass, Field, ListCard, ListRow } from "@/features/manage/inline-create";
-import { Empty, PageShell } from "@/features/manage/page-shell";
-/**
- * The physical facts, shared with the hosted card page so a design cannot preview at one
- * shape and print at another. The qr service still enforces the minimums on save.
- */
+import { route } from "@/components/nav-links";
+
 import {
-  CARD_TEMPLATE_SPECS,
-  type CardTemplate,
-  DEFAULT_CARD_TEMPLATE,
-} from "@/features/qr/card-templates";
+  ConfirmDialog,
+  DataList,
+  ListSkeleton,
+  RowActions,
+  useConfirm,
+} from "@/features/manage/inline-create";
+import { Empty, PageShell } from "@/features/manage/page-shell";
+import { qrCodesHref } from "@/features/manage/place-words";
+import { templateOf } from "@/features/qr/card-templates";
 import { useTRPC } from "@/trpc/react";
 
+const loadEditor = () =>
+  import("@/features/manage/card-design-editor").then((module) => module.CardDesignEditor);
+
+/** The form and preview: only fetched when somebody starts a new design. */
+const CardDesignEditor = dynamic(loadEditor, {
+  loading: () => (
+    <div className="flex flex-col gap-4 p-6">
+      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-48 w-full" />
+    </div>
+  ),
+});
+
 type RequestType = OutputOf<"requestType", "read">["items"][number];
+type Design = OutputOf<"cardDesign", "read">["items"][number];
 
 export function CardDesigner({ requestTypes }: { requestTypes: RequestType[] }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-
-  const [template, setTemplate] = useState<CardTemplate>(DEFAULT_CARD_TEMPLATE);
-  const [name, setName] = useState("");
-  const [headline, setHeadline] = useState("NEED A CHARGER?");
-  const [subheadline, setSubheadline] = useState("Scan and we'll bring one over");
-  const [footer, setFooter] = useState("");
-  const [requestTypeId, setRequestTypeId] = useState("");
-  const [qrMm, setQrMm] = useState(String(DEFAULT_CARD_TEMPLATE.minQrMm));
+  const [creating, setCreating] = useState(false);
+  const confirm = useConfirm<Design>();
+  const canCreate = useAccess("cardDesign", "create").allowed;
+  const canRender = useAccess("cardDesign", "manage").allowed;
+  const canDelete = useAccess("cardDesign", "delete").allowed;
 
   const designs = useQuery(trpc.cardDesign.list.queryOptions({ limit: 50, cursor: null }));
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.cardDesign.list.queryKey() });
   };
-  const create = useMutation(
-    trpc.cardDesign.create.mutationOptions({
+  const render = useMutation(
+    trpc.cardDesign.render.mutationOptions({
       onSuccess: () => {
-        setName("");
+        toast.success("Rendering", {
+          description: "The artwork appears on the design as soon as it is ready.",
+        });
         refresh();
       },
     }),
   );
-  const render = useMutation(trpc.cardDesign.render.mutationOptions({ onSuccess: refresh }));
-  const remove = useMutation(trpc.cardDesign.remove.mutationOptions({ onSuccess: refresh }));
+  const remove = useMutation(
+    trpc.cardDesign.remove.mutationOptions({
+      onSuccess: () => {
+        toast.success("Design deleted");
+        refresh();
+      },
+      onSettled: () => {
+        confirm.setOpen(false);
+      },
+    }),
+  );
 
-  const size = Math.max(template.minQrMm, Number(qrMm) || template.minQrMm);
+  const opens = (design: Design) =>
+    design.requestTypeId === null ? (
+      <Badge variant="outline">Menu</Badge>
+    ) : (
+      <Badge variant="info">
+        {design.linkedRequestTypeNames.length === 0
+          ? "Request card"
+          : design.linkedRequestTypeNames.join(", ")}
+      </Badge>
+    );
+
+  const artwork = (design: Design) =>
+    design.renderedSvg === null ? (
+      <Badge variant="secondary">Not rendered</Badge>
+    ) : (
+      <Badge variant="success">Ready to print</Badge>
+    );
+
+  const actions = (design: Design) => (
+    <RowActions label={`Actions for ${design.name}`}>
+      <DropdownMenuGroup>
+        {canRender ? (
+          <DropdownMenuItem
+            disabled={render.isPending}
+            onSelect={() => {
+              render.mutate({ id: design.id, format: "svg" });
+            }}
+          >
+            <HugeiconsIcon icon={PaintBrush01Icon} strokeWidth={2} />
+            {design.renderedSvg === null ? "Render" : "Render again"}
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem
+          onSelect={() => {
+            window.open(design.hostedPath, "_blank", "noopener");
+          }}
+        >
+          <HugeiconsIcon icon={Link01Icon} strokeWidth={2} />
+          Open card page
+        </DropdownMenuItem>
+      </DropdownMenuGroup>
+      {canDelete ? (
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            variant="destructive"
+            onSelect={() => {
+              confirm.ask(design);
+            }}
+          >
+            <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+      ) : null}
+    </RowActions>
+  );
+
+  const newDesign = canCreate ? (
+    <Button
+      onPointerEnter={() => {
+        void loadEditor();
+      }}
+      onClick={() => {
+        setCreating(true);
+      }}
+    >
+      <HugeiconsIcon icon={Add01Icon} strokeWidth={2} data-icon="inline-start" />
+      New design
+    </Button>
+  ) : undefined;
 
   return (
     <PageShell
       title="Card designer"
       description="Printable cards with a working code on them. Table tents, stickers, posters."
+      {...(newDesign === undefined ? {} : { action: newDesign })}
     >
-      <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
-        <Gate resource="cardDesign" operation="create">
-          <Card>
-            <CardContent className="space-y-4 p-4">
-              <div className="flex flex-wrap gap-2">
-                {CARD_TEMPLATE_SPECS.map((entry) => (
-                  <button
-                    key={entry.key}
-                    type="button"
-                    onClick={() => {
-                      setTemplate(entry);
-                      setQrMm(String(entry.minQrMm));
-                    }}
-                    className={cn(
-                      "rounded-md border px-3 py-1.5 text-sm transition-colors",
-                      template.key === entry.key
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {entry.label}
-                  </button>
-                ))}
-              </div>
+      {/* The editor is a side panel; its gate sits at the top of the page so the registry's
+          upgrade copy shows here when the plan is the blocker. */}
+      <Gate resource="cardDesign" operation="create">
+        <Sheet open={creating} onOpenChange={setCreating}>
+          <SheetContent className="w-full data-[side=right]:sm:max-w-3xl">
+            <SheetHeader className="border-b pr-14">
+              <SheetTitle>New card design</SheetTitle>
+              <SheetDescription>
+                Drawn at the printed size. The code is minted when you save.
+              </SheetDescription>
+            </SheetHeader>
+            <CardDesignEditor
+              requestTypes={requestTypes}
+              onCreated={() => {
+                setCreating(false);
+                refresh();
+              }}
+            />
+          </SheetContent>
+        </Sheet>
+      </Gate>
 
-              <div className="flex flex-wrap gap-2">
-                <Field label="Design name" width="w-52">
-                  <input
-                    value={name}
-                    onChange={(event) => {
-                      setName(event.target.value);
-                    }}
-                    placeholder="Charger tent"
-                    className={controlClass}
-                  />
-                </Field>
-                <Field label="Opens which request" width="w-52">
-                  <select
-                    value={requestTypeId}
-                    onChange={(event) => {
-                      setRequestTypeId(event.target.value);
-                    }}
-                    className={controlClass}
-                  >
-                    <option value="">Just the menu</option>
-                    {requestTypes.map((type) => (
-                      <option key={type.id} value={type.id}>
-                        {type.name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label={`QR size (min ${String(template.minQrMm)}mm)`} width="w-40">
-                  <input
-                    value={qrMm}
-                    inputMode="numeric"
-                    onChange={(event) => {
-                      setQrMm(event.target.value);
-                    }}
-                    className={controlClass}
-                  />
-                </Field>
-              </div>
+      <Alert>
+        <HugeiconsIcon icon={QrCode01Icon} strokeWidth={2} />
+        <AlertTitle>A card for every table or seat?</AlertTitle>
+        <AlertDescription>
+          A design carries one code - right for a poster or a counter card. Each table and seat has
+          its own code: print a whole section or cinema screen of them, on A4 sheets, from QR codes.
+        </AlertDescription>
+        <AlertAction>
+          <Button
+            size="sm"
+            variant="outline"
+            render={<Link href={route(qrCodesHref({ branchId: null }))} />}
+          >
+            Open QR codes
+          </Button>
+        </AlertAction>
+      </Alert>
 
-              <Field label="Headline">
-                <input
-                  value={headline}
-                  maxLength={40}
-                  onChange={(event) => {
-                    setHeadline(event.target.value);
-                  }}
-                  className={controlClass}
-                />
-              </Field>
-              <Field label="Underneath">
-                <input
-                  value={subheadline}
-                  maxLength={80}
-                  onChange={(event) => {
-                    setSubheadline(event.target.value);
-                  }}
-                  className={controlClass}
-                />
-              </Field>
-              <Field label="Small print">
-                <input
-                  value={footer}
-                  maxLength={60}
-                  placeholder="Powered by FoodOS"
-                  onChange={(event) => {
-                    setFooter(event.target.value);
-                  }}
-                  className={controlClass}
-                />
-              </Field>
-
-              {create.error === null ? null : <Denial error={create.error} />}
-
-              <Button
-                disabled={name.trim() === "" || headline.trim().length < 2}
-                loading={create.isPending}
-                onClick={() => {
-                  create.mutate({
-                    name: name.trim(),
-                    template: template.key,
-                    theme: {
-                      bg: "#ffffff",
-                      accent: "#111111",
-                      text: "#111111",
-                      headline: headline.trim(),
-                      showPlaceLabel: true,
-                      qr: { sizeMm: size, position: "center" },
-                      ...(subheadline.trim() === "" ? {} : { subheadline: subheadline.trim() }),
-                      ...(footer.trim() === "" ? {} : { footer: footer.trim() }),
-                    },
-                    ...(requestTypeId === "" ? {} : { requestTypeId }),
-                  });
-                }}
-              >
-                Save design
-              </Button>
-            </CardContent>
-          </Card>
-        </Gate>
-
-        <Card>
-          <CardContent className="space-y-2 p-4">
-            <p className="font-medium text-foreground text-sm">Preview</p>
-            <p className="text-muted-foreground text-xs">
-              {template.widthMm} × {template.heightMm} mm
-            </p>
-            <div
-              className="mx-auto flex flex-col items-center justify-center gap-2 border border-border bg-card p-4 text-center"
-              style={{ aspectRatio: `${template.widthMm} / ${template.heightMm}` }}
-            >
-              <p className="font-bold text-foreground text-sm leading-tight">{headline}</p>
-              {subheadline === "" ? null : (
-                <p className="text-[10px] text-muted-foreground leading-tight">{subheadline}</p>
-              )}
-              <div
-                className="flex items-center justify-center border border-foreground border-dashed text-[8px] text-muted-foreground"
-                style={{
-                  width: `${String((size / template.widthMm) * 100)}%`,
-                  aspectRatio: "1 / 1",
-                }}
-              >
-                QR {size}mm
-              </div>
-              {footer === "" ? null : <p className="text-[8px] text-muted-foreground">{footer}</p>}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {render.error === null ? null : <Denial error={render.error} />}
+      {render.error === null ? null : <Denial error={render.error} resource="cardDesign" />}
+      {remove.error === null ? null : <Denial error={remove.error} resource="cardDesign" />}
+      {designs.error === null ? null : <Denial error={designs.error} resource="cardDesign" />}
 
       {designs.data === undefined ? (
-        <SkeletonRows />
+        <ListSkeleton />
       ) : designs.data.items.length === 0 ? (
         <Empty
-          icon="🖨️"
+          icon={PrinterIcon}
           title="No designs yet"
           detail="Design one, render it, and print as many as you have tables."
+          {...(newDesign === undefined ? {} : { action: newDesign })}
         />
       ) : (
-        <ListCard>
-          <ul>
-            {designs.data.items.map((design) => (
-              <li key={design.id}>
-                <ListRow
-                  title={design.name}
-                  subtitle={`${design.template.replace(/_/g, " ")} · ${design.theme.headline}${
-                    design.qrToken === null ? "" : ` · ${design.qrToken}`
-                  } · ${design.hostedPath}`}
-                  meta={
-                    design.requestTypeId === null ? (
-                      <Badge variant="outline">menu</Badge>
-                    ) : (
-                      <Badge variant="secondary">request card</Badge>
-                    )
-                  }
-                  actions={
-                    <div className="flex gap-2">
-                      <Gate resource="cardDesign" operation="manage">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={render.isPending}
-                          onClick={() => {
-                            render.mutate({ id: design.id, format: "svg" });
-                          }}
-                        >
-                          Render
-                        </Button>
-                      </Gate>
-                      <Gate resource="cardDesign" operation="delete">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={remove.isPending}
-                          onClick={() => {
-                            remove.mutate({ id: design.id });
-                          }}
-                        >
-                          Delete
-                        </Button>
-                      </Gate>
-                    </div>
-                  }
-                />
-              </li>
-            ))}
-          </ul>
-        </ListCard>
+        <DataList
+          caption="Card designs"
+          rows={designs.data.items}
+          rowKey={(design) => design.id}
+          columns={[
+            {
+              key: "name",
+              header: "Design",
+              cell: (design) => (
+                <div className="flex min-w-0 flex-col">
+                  <span className="truncate font-medium">{design.name}</span>
+                  <span className="truncate text-muted-foreground text-xs">
+                    {design.theme.headline}
+                  </span>
+                </div>
+              ),
+            },
+            {
+              key: "template",
+              header: "Template",
+              cell: (design) => (
+                <span className="text-muted-foreground">{templateOf(design.template).label}</span>
+              ),
+            },
+            { key: "opens", header: "Opens", cell: opens },
+            { key: "artwork", header: "Artwork", cell: artwork },
+            {
+              key: "actions",
+              header: <span className="sr-only">Actions</span>,
+              className: "w-12 text-right",
+              cell: actions,
+            },
+          ]}
+          item={(design) => (
+            <Item variant="outline" size="sm">
+              <ItemContent className="min-w-0">
+                <ItemTitle>{design.name}</ItemTitle>
+                <ItemDescription>
+                  {templateOf(design.template).label} · {design.theme.headline}
+                </ItemDescription>
+                <div className="flex flex-wrap gap-1">
+                  {opens(design)}
+                  {artwork(design)}
+                </div>
+              </ItemContent>
+              <ItemActions>{actions(design)}</ItemActions>
+            </Item>
+          )}
+        />
       )}
+
+      <ConfirmDialog
+        open={confirm.open}
+        onOpenChange={confirm.setOpen}
+        title={`Delete ${confirm.target?.name ?? "this design"}?`}
+        description="The design and its artwork are deleted. This cannot be undone."
+        pending={remove.isPending}
+        onConfirm={() => {
+          if (confirm.target !== null) remove.mutate({ id: confirm.target.id });
+        }}
+      />
     </PageShell>
   );
 }

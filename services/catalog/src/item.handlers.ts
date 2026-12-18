@@ -204,56 +204,47 @@ export const itemHandlers = [
       throw new ServiceError("INVALID_INPUT", "That category belongs to a different menu.");
     }
     const id = crypto.randomUUID();
-    const created = await itemService.create({
-      id,
-      organizationId: ctx.orgId,
-      menuId: input.menuId,
-      categoryId: input.categoryId,
-      name: input.name,
-      pricePaise: input.pricePaise,
-      ...itemPatch(input),
-    });
-    if (created === null) throw new ServiceError("INTERNAL", "The item was not created.");
-    if (input.variants !== undefined) {
-      await itemService.replaceVariants({
+    const created = await itemService.createWithVariants(
+      {
+        id,
         organizationId: ctx.orgId,
-        itemId: id,
-        rows: input.variants.map((variant) => ({
-          id: crypto.randomUUID(),
-          organizationId: ctx.orgId,
-          itemId: id,
-          name: variant.name,
-          pricePaise: variant.pricePaise,
-          isDefault: variant.isDefault,
-          sortOrder: variant.sortOrder,
-        })),
-      });
-    }
+        menuId: input.menuId,
+        categoryId: input.categoryId,
+        name: input.name,
+        pricePaise: input.pricePaise,
+        ...itemPatch(input),
+      },
+      /** A new dish has no stored variants, so every one here is inserted with a fresh id. */
+      input.variants?.map((variant) => ({
+        name: variant.name,
+        pricePaise: variant.pricePaise,
+        isDefault: variant.isDefault,
+        sortOrder: variant.sortOrder,
+      })),
+    );
+    if (created === null) throw new ServiceError("INTERNAL", "The item was not created.");
     return loadOne(ctx.orgId, id);
   }),
 
   handlerFor("menuItem", "update", async ({ ctx, input }) => {
-    const updated = await itemService.update({
+    const updated = await itemService.updateWithVariants({
       organizationId: ctx.orgId,
       id: input.id,
       patch: { ...itemPatch(input), ...set(input.categoryId, "categoryId") },
+      ...(input.variants === undefined
+        ? {}
+        : {
+            /** Matched on id and updated in place - see `syncVariants` in menu.service.ts. */
+            variants: input.variants.map((variant) => ({
+              id: variant.id,
+              name: variant.name,
+              pricePaise: variant.pricePaise,
+              isDefault: variant.isDefault,
+              sortOrder: variant.sortOrder,
+            })),
+          }),
     });
     if (updated === null) throw new ServiceError("NOT_FOUND", "Item not found.");
-    if (input.variants !== undefined) {
-      await itemService.replaceVariants({
-        organizationId: ctx.orgId,
-        itemId: input.id,
-        rows: input.variants.map((variant) => ({
-          id: variant.id ?? crypto.randomUUID(),
-          organizationId: ctx.orgId,
-          itemId: input.id,
-          name: variant.name,
-          pricePaise: variant.pricePaise,
-          isDefault: variant.isDefault,
-          sortOrder: variant.sortOrder,
-        })),
-      });
-    }
     return loadOne(ctx.orgId, input.id);
   }),
 
@@ -288,8 +279,12 @@ async function adjustPrice(
     throw new ServiceError("INVALID_INPUT", "Give either a delta or a percentage, not both.");
   }
   const rows = await itemService.byIds({ organizationId, ids });
-  let changed = 0;
-  for (const row of rows) {
+  /**
+   * Every new price is decided, and every one checked, before any is written. The check used
+   * to sit inside the write loop, so a dish that would go below zero was refused only after
+   * the dishes ahead of it had already been repriced - an error reply over a half-changed menu.
+   */
+  const prices = rows.map((row) => {
     const next =
       deltaPaise !== undefined
         ? row.pricePaise + deltaPaise
@@ -297,10 +292,9 @@ async function adjustPrice(
     if (next < 0) {
       throw new ServiceError("INVALID_INPUT", `That change would price "${row.name}" below zero.`);
     }
-    await itemService.update({ organizationId, id: row.id, patch: { pricePaise: next } });
-    changed += 1;
-  }
-  return bulkOnly(changed);
+    return { id: row.id, pricePaise: next };
+  });
+  return bulkOnly(await itemService.setPrices({ organizationId, prices }));
 }
 
 /** A duplicate arrives unavailable: a half-edited copy on a live menu is somebody's mistake. */
@@ -318,12 +312,7 @@ async function duplicateItem(organizationId: string, id: string): Promise<BulkRe
 }
 
 async function reorderItems(organizationId: string, ids: readonly string[]): Promise<BulkResult> {
-  let changed = 0;
-  for (const [index, id] of ids.entries()) {
-    const updated = await itemService.update({ organizationId, id, patch: { sortOrder: index } });
-    if (updated !== null) changed += 1;
-  }
-  return bulkOnly(changed);
+  return bulkOnly(await itemService.reorder({ organizationId, ids }));
 }
 
 /**
@@ -425,21 +414,18 @@ export const modifierHandlers = [
     const item = await itemService.byId({ organizationId: ctx.orgId, id: input.itemId });
     if (item === null) throw new ServiceError("NOT_FOUND", "Item not found.");
     const id = crypto.randomUUID();
-    const created = await modifierService.create({
-      id,
-      organizationId: ctx.orgId,
-      itemId: input.itemId,
-      name: input.name,
-      isRequired: input.isRequired,
-      minSelections: input.minSelections,
-      maxSelections: input.maxSelections ?? null,
-      sortOrder: input.sortOrder,
-    });
-    if (created === null) throw new ServiceError("INTERNAL", "The modifier was not created.");
-    await modifierService.replaceOptions({
-      organizationId: ctx.orgId,
-      modifierId: id,
-      rows: input.options.map((option) => ({
+    const created = await modifierService.createWithOptions(
+      {
+        id,
+        organizationId: ctx.orgId,
+        itemId: input.itemId,
+        name: input.name,
+        isRequired: input.isRequired,
+        minSelections: input.minSelections,
+        maxSelections: input.maxSelections ?? null,
+        sortOrder: input.sortOrder,
+      },
+      input.options.map((option) => ({
         id: crypto.randomUUID(),
         organizationId: ctx.orgId,
         modifierId: id,
@@ -449,7 +435,8 @@ export const modifierHandlers = [
         isAvailable: option.isAvailable,
         sortOrder: option.sortOrder,
       })),
-    });
+    );
+    if (created === null) throw new ServiceError("INTERNAL", "The modifier was not created.");
     const loaded = await modifierService.forItems({
       organizationId: ctx.orgId,
       itemIds: [input.itemId],
@@ -458,7 +445,7 @@ export const modifierHandlers = [
   }),
 
   handlerFor("menuModifier", "update", async ({ ctx, input }) => {
-    const updated = await modifierService.update({
+    const updated = await modifierService.updateWithOptions({
       organizationId: ctx.orgId,
       id: input.id,
       patch: {
@@ -468,24 +455,22 @@ export const modifierHandlers = [
         ...set(input.maxSelections, "maxSelections"),
         ...set(input.sortOrder, "sortOrder"),
       },
+      ...(input.options === undefined
+        ? {}
+        : {
+            options: input.options.map((option) => ({
+              id: option.id ?? crypto.randomUUID(),
+              organizationId: ctx.orgId,
+              modifierId: input.id,
+              name: option.name,
+              priceDeltaPaise: option.priceDeltaPaise,
+              isDefault: option.isDefault,
+              isAvailable: option.isAvailable,
+              sortOrder: option.sortOrder,
+            })),
+          }),
     });
     if (updated === null) throw new ServiceError("NOT_FOUND", "Modifier not found.");
-    if (input.options !== undefined) {
-      await modifierService.replaceOptions({
-        organizationId: ctx.orgId,
-        modifierId: input.id,
-        rows: input.options.map((option) => ({
-          id: option.id ?? crypto.randomUUID(),
-          organizationId: ctx.orgId,
-          modifierId: input.id,
-          name: option.name,
-          priceDeltaPaise: option.priceDeltaPaise,
-          isDefault: option.isDefault,
-          isAvailable: option.isAvailable,
-          sortOrder: option.sortOrder,
-        })),
-      });
-    }
     const loaded = await modifierService.forItems({
       organizationId: ctx.orgId,
       itemIds: [updated.itemId],

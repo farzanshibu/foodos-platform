@@ -1,22 +1,30 @@
 /**
- * SOT: orders-schema, cart-table, order-table, order-item-table, kitchen-table, payment-table
- * WHAT   Every table the orders service owns: carts, orders and their lines, kitchen tickets,
- *        payments and refunds.
+ * SOT: orders-schema, cart-table, order-table, order-item-table, kitchen-table, payment-table,
+ *      ticket-counter-table
+ * WHAT   Every table the orders service owns: carts, orders and their lines, kitchen tickets
+ *        and the per-day counter that numbers them, payments and refunds.
  * WHY    Service isolation is a data boundary before it is a code boundary. The menu lives in
  *        the catalog service and is never joined to from here - what an order keeps is a
  *        snapshot, so a receipt from last week still reads correctly after the menu moved on.
  * NOTE   organization_id is a plain column, not a foreign key: the organisation lives in the
  *        identity service's schema. Integrity across services is enforced by events.
- * NOTE   Money is an integer number of paise. Every such column ends in `_paise`.
+ * NOTE   Money is an integer number of paise. Every such column ends in `_paise`. An order's
+ *        total includes its tip; `tip_paise` says how much of it that was.
  * NOTE   Only a line with no parent carries money. A combo's children exist for the kitchen
  *        ticket and the receipt and always hold zero, so the subtotal is the sum over parent
  *        lines with no double counting.
  * WHERE  services/orders/src/*.service.ts
  */
+/**
+ * Type-only, so drizzle-kit can load this file to generate a migration without evaluating
+ * the contracts package.
+ */
+import type { PLACE_KINDS, ServeTiming } from "@foodos/contracts";
 import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -29,6 +37,8 @@ import {
 } from "drizzle-orm/pg-core";
 
 const money = (name: string) => bigint(name, { mode: "number" });
+
+type PlaceKind = (typeof PLACE_KINDS)[number];
 
 /* ── Cart ────────────────────────────────────────────────────────────────── */
 
@@ -77,6 +87,16 @@ export const cart = pgTable(
       .where(sql`${table.placeId} is not null`),
     /** The door queue: everything sent from the entrance that still needs seating. */
     index("ord_cart_status_idx").on(table.organizationId, table.branchId, table.status),
+    /**
+     * The same queue in the order the console pages it. Carts are never deleted, so without
+     * the sort column every page re-sorted a branch's entire cart history in memory.
+     */
+    index("ord_cart_status_created_idx").on(
+      table.organizationId,
+      table.branchId,
+      table.status,
+      table.createdAt,
+    ),
   ],
 );
 
@@ -119,9 +139,18 @@ export const order = pgTable(
     placeId: text("place_id"),
     /** Snapshotted so a receipt still names the table after the floor plan is redrawn. */
     placeLabel: text("place_label"),
+    /**
+     * `table` or `seat`, snapshotted beside the label from the same floor read, so a staff
+     * screen can say "Seat J12" without asking the floor service per card. Refreshed when the
+     * order moves. Null for an order with no place, for one whose floor read failed, and for
+     * every order placed before this column existed - a screen shows the bare label then
+     * rather than guessing a noun.
+     */
+    placeKind: text("place_kind").$type<PlaceKind>(),
     customerId: text("customer_id"),
     sessionId: text("session_id"),
     guestName: text("guest_name"),
+    /** Always written through `normalizePhone`, so one diner's number is one string here. */
     guestPhone: text("guest_phone"),
     guestEmail: text("guest_email"),
     /** Per branch, per day, human-readable. Uniqueness is enforced by the index below. */
@@ -135,10 +164,24 @@ export const order = pgTable(
     taxPaise: money("tax_paise").default(0).notNull(),
     serviceChargePaise: money("service_charge_paise").default(0).notNull(),
     packagingPaise: money("packaging_paise").default(0).notNull(),
+    /**
+     * Already inside total_paise, and stored beside it so a receipt and a report can each
+     * take it back out. Computed by this service from the percentage the diner picked, never
+     * sent as an amount; zero for every order placed before tips existed.
+     */
+    tipPaise: money("tip_paise").default(0).notNull(),
     totalPaise: money("total_paise").notNull(),
     currency: text("currency").default("INR").notNull(),
     couponCode: text("coupon_code"),
     notes: text("notes"),
+    /**
+     * `asap` or `interval`. Typed from the contract's own union rather than narrowed on the
+     * way out like the status columns: the vocabulary is two words the contract owns, the
+     * insert side is where a wrong word would come from, and the output contract still
+     * parses every row before it leaves. The kitchen reads it through the order - a ticket
+     * never holds its own copy, so the two cannot disagree.
+     */
+    serveTiming: text("serve_timing").$type<ServeTiming>().default("asap").notNull(),
     cancellationReason: text("cancellation_reason"),
     placedAt: timestamp("placed_at").defaultNow().notNull(),
     acceptedAt: timestamp("accepted_at"),
@@ -153,6 +196,13 @@ export const order = pgTable(
     index("ord_order_created_idx").on(table.organizationId, table.createdAt),
     index("ord_order_customer_idx").on(table.customerId, table.createdAt),
     index("ord_order_place_idx").on(table.placeId, table.createdAt),
+    /**
+     * A guest's own orders, newest first - read on every poll of the order tracker. Without
+     * it the read walked every order the organisation ever took to find one phone's.
+     */
+    index("ord_order_session_idx").on(table.organizationId, table.sessionId, table.createdAt),
+    /** The console's order list for one branch, in the order it is paged. */
+    index("ord_order_branch_created_idx").on(table.organizationId, table.branchId, table.createdAt),
   ],
 );
 
@@ -254,7 +304,39 @@ export const kitchenTicket = pgTable(
   (table) => [
     uniqueIndex("ord_ticket_order_station_idx").on(table.orderId, table.stationId),
     index("ord_ticket_branch_status_idx").on(table.organizationId, table.branchId, table.status),
+    /**
+     * The kitchen screen's default view (every status, oldest first), which reads one branch
+     * by creation time and used to scan its history. Ticket numbers come from
+     * ord_ticket_counter, not from counting these.
+     */
+    index("ord_ticket_branch_created_idx").on(
+      table.organizationId,
+      table.branchId,
+      table.createdAt,
+    ),
   ],
+);
+
+/**
+ * The last ticket number handed out per branch per business day.
+ *
+ * Counting today's tickets and adding one gave two orders accepted at the same moment the
+ * same number. One row per (branch, day), bumped with INSERT ... ON CONFLICT DO UPDATE ...
+ * RETURNING, is a single atomic statement: Postgres serialises the two bumps on the row, so
+ * each caller reads back its own number. A new day is a new row, which is what restarts the
+ * numbering each morning. `business_day` is the calendar date in the branch's own timezone,
+ * computed by the service (see ticket-rules.ts), never by the database's clock.
+ */
+export const ticketCounter = pgTable(
+  "ord_ticket_counter",
+  {
+    organizationId: text("organization_id").notNull(),
+    branchId: text("branch_id").notNull(),
+    businessDay: date("business_day", { mode: "string" }).notNull(),
+    lastNumber: integer("last_number").notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.organizationId, table.branchId, table.businessDay] })],
 );
 
 /* ── Payments ────────────────────────────────────────────────────────────── */
@@ -287,6 +369,13 @@ export const payment = pgTable(
   (table) => [
     index("ord_payment_order_idx").on(table.orderId),
     uniqueIndex("ord_payment_provider_idx").on(table.provider, table.providerPaymentId),
+    /**
+     * The webhook's fallback lookup, by the provider's ORDER id. Not unique: a cash payment
+     * reuses one id per order, so uniqueness here would refuse a legitimate second row.
+     */
+    index("ord_payment_provider_order_idx").on(table.provider, table.providerOrderId),
+    /** The payment list with no order named, newest first. */
+    index("ord_payment_org_created_idx").on(table.organizationId, table.createdAt),
   ],
 );
 
@@ -301,6 +390,15 @@ export const refund = pgTable(
     orderId: text("order_id").notNull(),
     amountPaise: money("amount_paise").notNull(),
     reason: text("reason"),
+    /**
+     * `pending` is a hold: written before the provider is asked, so a second refund cannot
+     * spend the same money, and not yet in the payment's `refunded_paise`. `processed` once
+     * the provider refunded it and it was counted; `failed` once the provider refused and the
+     * hold was released. A `pending` row older than a request is one the service never got to
+     * finish - a crash, or a provider that did not answer. Find them with
+     * `status = 'pending' and created_at < now() - interval '10 minutes'`, check each against
+     * the provider's refunds for that payment, then finish or release it (payment.handlers.ts).
+     */
     status: text("status").default("pending").notNull(),
     providerRefundId: text("provider_refund_id"),
     createdAt: timestamp("created_at").defaultNow().notNull(),

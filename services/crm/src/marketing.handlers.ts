@@ -5,16 +5,19 @@
  *        when it prices a cart - which is why a discount cannot be forged by editing a
  *        promotion after the fact, and why this file has no arithmetic on an order in it.
  * HOW    A loyalty balance is never written. `manage` posts a ledger entry and the balance is
- *        what the ledger sums to, so every point a diner holds can be accounted for.
- * WHERE  services/crm/src/crm.service.ts
+ *        what the ledger sums to, so every point a diner holds can be accounted for. A guest
+ *        may read the programme but never an account (crm-rules.ts `mayReadLoyaltyAccount`).
+ * WHERE  services/crm/src/crm.service.ts, services/crm/src/crm-rules.ts
  */
 import "server-only";
 
 import { ServiceError } from "@foodos/contracts";
 import { handlerFor } from "@foodos/core";
 
-import { couponService, customerService, loyaltyService, promotionService } from "./crm.service";
+import { couponService, loyaltyService, promotionService } from "./crm.service";
+import { mayReadLoyaltyAccount } from "./crm-rules";
 import type { CouponRow, LoyaltyProgrammeRow, LoyaltyTransactionRow, PromotionRow } from "./schema";
+import { readTiers, tierAt } from "./visit-rules";
 
 const PROMOTION_TYPES = [
   "percentage",
@@ -84,26 +87,6 @@ const toCouponDto = (row: CouponRow, promotionName: string) => ({
   createdAt: row.createdAt,
 });
 
-function readTiers(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((entry) => {
-    const fields: ReadonlyMap<string, unknown> =
-      typeof entry === "object" && entry !== null ? new Map(Object.entries(entry)) : new Map();
-    const name = fields.get("name");
-    const minPoints = fields.get("minPoints");
-    const earnMultiplier = fields.get("earnMultiplier");
-    return typeof name === "string" && typeof minPoints === "number"
-      ? [
-          {
-            name,
-            minPoints,
-            earnMultiplier: typeof earnMultiplier === "number" ? earnMultiplier : 1,
-          },
-        ]
-      : [];
-  });
-}
-
 const toProgrammeDto = (row: LoyaltyProgrammeRow) => ({
   id: row.id,
   restaurantId: row.restaurantId,
@@ -128,15 +111,13 @@ const toTransactionDto = (row: LoyaltyTransactionRow) => ({
   createdAt: row.createdAt,
 });
 
-/** Which tier a balance reaches. The highest threshold it clears, or the lowest declared. */
+/**
+ * Which tier a balance reaches. The highest threshold it clears, or the lowest declared - the
+ * same `tierAt` the order consumer earns by, so the tier a diner is told and the multiplier
+ * they earn at cannot disagree.
+ */
 function tierFor(programme: LoyaltyProgrammeRow | null, points: number): string {
-  const tiers = readTiers(programme?.tiers).sort((left, right) => left.minPoints - right.minPoints);
-  if (tiers.length === 0) return "member";
-  let held = tiers[0]?.name ?? "member";
-  for (const tier of tiers) {
-    if (points >= tier.minPoints) held = tier.name;
-  }
-  return held;
+  return tierAt(readTiers(programme?.tiers), points)?.name ?? "member";
 }
 
 const conditionPatch = (conditions: {
@@ -299,7 +280,18 @@ export const couponHandlers = [
 ];
 
 export const loyaltyHandlers = [
+  /**
+   * The programme for anyone; a diner's account for staff only. A guest naming a customer id
+   * is refused before anything is read, so the refusal is the same whether that diner exists
+   * or not - see `mayReadLoyaltyAccount`.
+   */
   handlerFor("loyalty", "read", async ({ ctx, input }) => {
+    if (!mayReadLoyaltyAccount(ctx, input.customerId)) {
+      throw new ServiceError(
+        "PERMISSION_DENIED",
+        "Points are looked up by the restaurant. Ask a member of staff for your balance.",
+      );
+    }
     const programme = await loyaltyService.programme({ organizationId: ctx.orgId });
     if (input.customerId === undefined) {
       return { programme: programme === null ? null : toProgrammeDto(programme), account: null };
@@ -366,27 +358,18 @@ export const loyaltyHandlers = [
 
   /**
    * Always a ledger entry, never a new total. A redemption is refused when the balance cannot
-   * cover it, here, rather than allowed to go negative and reconciled by somebody later.
+   * cover it, here, rather than allowed to go negative and reconciled by somebody later. The
+   * check and the entry are one locked step (`postChecked`), so two redemptions at once cannot
+   * both spend the same points.
    */
   handlerFor("loyalty", "manage", async ({ ctx, input }) => {
-    const diner = await customerService.byId({ organizationId: ctx.orgId, id: input.customerId });
-    if (diner === null) throw new ServiceError("NOT_FOUND", "Customer not found.");
-
     const programme = await loyaltyService.programme({ organizationId: ctx.orgId });
-    const balance = await loyaltyService.balance({
-      organizationId: ctx.orgId,
-      customerId: input.customerId,
-    });
-    if (input.points < 0 && balance + input.points < 0) {
-      throw new ServiceError("CONFLICT", `This customer only has ${balance} points.`);
-    }
-
     const expiresAt =
       input.points > 0 && programme?.expiryDays != null
         ? new Date(Date.now() + programme.expiryDays * 24 * 60 * 60 * 1000)
         : null;
 
-    await loyaltyService.post({
+    const posted = await loyaltyService.postChecked({
       id: crypto.randomUUID(),
       organizationId: ctx.orgId,
       customerId: input.customerId,
@@ -396,6 +379,10 @@ export const loyaltyHandlers = [
       description: input.reason,
       expiresAt,
     });
+    if (posted.kind === "missing") throw new ServiceError("NOT_FOUND", "Customer not found.");
+    if (posted.kind === "short") {
+      throw new ServiceError("CONFLICT", `This customer only has ${posted.balance} points.`);
+    }
 
     const after = await loyaltyService.balance({
       organizationId: ctx.orgId,

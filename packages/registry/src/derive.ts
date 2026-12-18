@@ -30,7 +30,14 @@ import {
   STATIONS,
   type Station,
 } from "./define";
-import { DEFAULT_PLAN, PLANS, type PlanKey, RESOURCES, type ResourceKey } from "./registry";
+import {
+  DEFAULT_PLAN,
+  OVERVIEW,
+  PLANS,
+  type PlanKey,
+  RESOURCES,
+  type ResourceKey,
+} from "./registry";
 
 /* ── Keys and guards ─────────────────────────────────────────────────────── */
 
@@ -740,9 +747,9 @@ export const NOTIFIED_RESOURCES: readonly ResourceKey[] = keysOf(RESOURCES).filt
 /**
  * The services that read the event stream, derived from the registry's own flag.
  *
- * Three do - the trail, the meter and the projector - and each needs JetStream consumer
- * permissions on EVT. The auth generator used to name two of them by hand and the third
- * crashed at every boot, so this is computed like everything else.
+ * The trail, the meter, the projector and the crm visit counter, each needing JetStream
+ * consumer permissions on EVT. The auth generator used to name two of three by hand and the
+ * third crashed at every boot, so this is computed like everything else - never counted.
  */
 export const EVENT_CONSUMER_SERVICES: readonly ServiceName[] = [
   ...new Set(
@@ -965,4 +972,38 @@ export function navFor(grant: Grant, entitlements: Entitlements): readonly NavEn
     ...item,
     ...navAccess(item.resource, grant, entitlements),
   })).filter((item) => item.visible);
+}
+
+/**
+ * A station claimed as home by two nav entries has no answer to "where does a cook start",
+ * so it is refused while the module loads rather than settled by whichever entry sorts first.
+ */
+const DOUBLE_HOMES: readonly Station[] = STATIONS.filter(
+  (station) =>
+    NAV_ITEMS.filter((item) => item.homeOf?.some((claimed) => claimed === station)).length > 1,
+);
+if (DOUBLE_HOMES.length > 0) {
+  throw new Error(
+    `Stations claimed as home by more than one nav entry: ${DOUBLE_HOMES.join(", ")}. ` +
+      "Keep `homeOf` on one entry per station in registry.ts.",
+  );
+}
+
+/**
+ * Where this grant starts. A station-gated member lands on the first station they hold (in
+ * STATIONS order) whose home page they can open on this plan; everyone else - supervisors, and
+ * a member with no station or none whose home is open - lands on the overview.
+ *
+ * Asked of the same `navFor` the sidebar draws, so a home is never a page the guard would
+ * then refuse: a hidden or plan-locked page cannot be anybody's first screen.
+ */
+export function homeFor(grant: Grant, entitlements: Entitlements): string {
+  if (!isStationGated(grant.role)) return OVERVIEW.href;
+  const open = navFor(grant, entitlements).filter((item) => !item.locked);
+  for (const station of STATIONS) {
+    if (!grant.stations.some((held) => held === station)) continue;
+    const home = open.find((item) => item.homeOf?.some((claimed) => claimed === station));
+    if (home !== undefined) return home.href;
+  }
+  return OVERVIEW.href;
 }

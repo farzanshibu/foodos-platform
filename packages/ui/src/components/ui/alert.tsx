@@ -1,59 +1,83 @@
 /**
- * SOT: alert, banner, inline-message
- * WHAT   An inline message: a note, a warning, a refusal.
- * WHY    Every screen was inventing its own tinted paragraph, so a denial on one page looked
- *        like a hint on another. One component, four tones, each carrying an icon as well as
- *        a colour so the meaning survives greyscale and colour blindness.
- * HOW    `role` follows the tone: a danger or warning is a live alert, a note is a status.
+ * SOT: alert, alert-primitive
+ * WHAT   shadcn alert on UI SDK, style ui-sdk-rhea (preset b5LCkvXCy).
+ * WHY    One vocabulary for every surface. Restyle by editing variants here, never per call site.
+ * WHERE  packages/ui/components.json, apps/web/src/app/globals.css
  */
-import { cva, type VariantProps } from "class-variance-authority";
-import { AlertTriangle, CheckCircle2, Info, XCircle } from "lucide-react";
-import type * as React from "react";
 
+import { cva, type VariantProps } from "class-variance-authority";
+import type * as React from "react";
 import { cn } from "../../lib/utils";
 
-const alertVariants = cva("flex gap-2.5 rounded-md border px-3.5 py-3 text-sm", {
-  variants: {
-    tone: {
-      info: "border-info/25 bg-info/8 text-foreground [&_svg]:text-info",
-      success: "border-success/25 bg-success/8 text-foreground [&_svg]:text-success",
-      warning: "border-warning/30 bg-warning/12 text-foreground [&_svg]:text-warning",
-      danger: "border-destructive/25 bg-destructive/8 text-foreground [&_svg]:text-destructive",
+const alertVariants = cva(
+  "group/alert relative grid w-full gap-0.5 rounded-2xl border px-4 py-3 text-left text-sm has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-18 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2.5 *:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+  {
+    variants: {
+      variant: {
+        default: "bg-card text-card-foreground",
+        destructive:
+          "bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current",
+        // FoodOS status tones: the icon and edge carry the tone, the copy stays readable.
+        success: "border-success/30 bg-success/5 *:[svg]:text-success",
+        warning: "border-warning/40 bg-warning/5 *:[svg]:text-warning",
+        info: "border-info/30 bg-info/5 *:[svg]:text-info",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
     },
   },
-  defaultVariants: { tone: "info" },
-});
+);
 
-const ICONS = {
-  info: Info,
-  success: CheckCircle2,
-  warning: AlertTriangle,
-  danger: XCircle,
-} as const;
-
-export type AlertProps = React.HTMLAttributes<HTMLDivElement> &
-  VariantProps<typeof alertVariants> & { readonly title?: string };
-
-export function Alert({ className, tone, title, children, ...props }: AlertProps) {
-  const key = tone ?? "info";
-  const Icon = ICONS[key];
+function Alert({
+  className,
+  variant,
+  ...props
+}: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
   return (
     <div
-      role={key === "danger" || key === "warning" ? "alert" : "status"}
-      className={cn(alertVariants({ tone }), className)}
+      data-slot="alert"
+      role="alert"
+      className={cn(alertVariants({ variant }), className)}
       {...props}
-    >
-      <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div className="min-w-0 space-y-1">
-        {title === undefined ? null : <p className="font-medium">{title}</p>}
-        {children === undefined ? null : (
-          <div className="text-muted-foreground [&_a]:font-medium [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-2">
-            {children}
-          </div>
-        )}
-      </div>
-    </div>
+    />
   );
 }
 
-export { alertVariants };
+function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-title"
+      className={cn(
+        "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+function AlertDescription({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-description"
+      className={cn(
+        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+function AlertAction({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-action"
+      className={cn("absolute top-2.5 right-3", className)}
+      {...props}
+    />
+  );
+}
+
+export { Alert, AlertAction, AlertDescription, AlertTitle };

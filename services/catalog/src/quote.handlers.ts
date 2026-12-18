@@ -140,32 +140,52 @@ function resolveModifiers(
 const taxOn = (amountPaise: number, percent: number): number =>
   Math.floor((amountPaise * Math.round(percent * 100) + 5_000) / 10_000);
 
-async function priceItemLine(
-  organizationId: string,
-  line: ItemLine,
-  taxes: ReadonlyMap<string, number>,
-): Promise<PricedItemLine> {
-  const item = await itemService.byId({ organizationId, id: line.itemId });
-  if (item === null || !item.isAvailable) {
+/**
+ * Everything a basket's lines can name, read once per quote. Pricing used to read it line by
+ * line - the item, its variant and its modifiers for every dish, the combo and its structure
+ * for every combo, one after another - which made a fifty-line basket about two hundred
+ * sequential queries, on every cart read and every order. The checks below are unchanged and
+ * run in the same order; only where the rows come from moved.
+ */
+type Catalogue = {
+  readonly items: ReadonlyMap<string, Awaited<ReturnType<typeof itemService.byIds>>[number]>;
+  readonly variants: ReadonlyMap<
+    string,
+    Awaited<ReturnType<typeof itemService.variantsByIds>>[number]
+  >;
+  readonly modifiers: ModifierCatalogue;
+  readonly combos: ReadonlyMap<string, Awaited<ReturnType<typeof comboService.byIds>>[number]>;
+  readonly structure: Awaited<ReturnType<typeof comboService.structureFor>>;
+  readonly taxes: ReadonlyMap<string, number>;
+};
+
+/** One item's own modifier groups and their options, out of the basket-wide catalogue. */
+function modifiersOf(all: ModifierCatalogue, itemId: string): ModifierCatalogue {
+  const modifiers = all.modifiers.filter((group) => group.itemId === itemId);
+  const groupIds = new Set(modifiers.map((group) => group.id));
+  return { modifiers, options: all.options.filter((option) => groupIds.has(option.modifierId)) };
+}
+
+function priceItemLine(line: ItemLine, catalogue: Catalogue): PricedItemLine {
+  const item = catalogue.items.get(line.itemId);
+  if (item === undefined || !item.isAvailable) {
     throw new ServiceError("NOT_FOUND", "One of the dishes is not available.");
   }
 
   const variant =
-    line.variantId === undefined
-      ? null
-      : await itemService.variantById({ organizationId, id: line.variantId });
+    line.variantId === undefined ? null : (catalogue.variants.get(line.variantId) ?? null);
   if (line.variantId !== undefined && (variant === null || variant.itemId !== item.id)) {
     throw new ServiceError("INVALID_INPUT", `That option is not available for ${item.name}.`);
   }
 
   const basePaise = variant?.pricePaise ?? item.discountPricePaise ?? item.pricePaise;
 
-  const available = await modifierService.forItems({ organizationId, itemIds: [item.id] });
+  const available = modifiersOf(catalogue.modifiers, item.id);
   const { chosen, modifiersPaise } = resolveModifiers(available, line.modifiers);
 
   const unitPricePaise = basePaise + modifiersPaise;
   const lineTotalPaise = unitPricePaise * line.quantity;
-  const taxPercent = item.taxRateId === null ? 0 : (taxes.get(item.taxRateId) ?? 0);
+  const taxPercent = item.taxRateId === null ? 0 : (catalogue.taxes.get(item.taxRateId) ?? 0);
 
   return {
     kind: "item",
@@ -183,21 +203,17 @@ async function priceItemLine(
   };
 }
 
-async function priceComboLine(
-  organizationId: string,
-  line: ComboLine,
-  taxes: ReadonlyMap<string, number>,
-): Promise<PricedComboLine> {
-  const row = await comboService.byId({ organizationId, id: line.comboId });
-  if (row === null || !row.isAvailable) {
+function priceComboLine(line: ComboLine, catalogue: Catalogue): PricedComboLine {
+  const row = catalogue.combos.get(line.comboId);
+  if (row === undefined || !row.isAvailable) {
     throw new ServiceError("NOT_FOUND", "That combo is not available.");
   }
-  const structure = await comboService.structureFor({ organizationId, comboIds: [row.id] });
-  const definition = toComboDef(row, structure.groups, structure.members);
+  // toComboDef keeps only this combo's groups, so the basket-wide structure is safe to hand it.
+  const definition = toComboDef(row, catalogue.structure.groups, catalogue.structure.members);
   const priced = priceComboSelection(definition, line.selections);
 
   const lineTotalPaise = priced.unitPricePaise * line.quantity;
-  const taxPercent = row.taxRateId === null ? 0 : (taxes.get(row.taxRateId) ?? 0);
+  const taxPercent = row.taxRateId === null ? 0 : (catalogue.taxes.get(row.taxRateId) ?? 0);
 
   return {
     kind: "combo",
@@ -273,28 +289,48 @@ async function discountFor(args: {
 
 export const quoteHandlers = [
   handlerFor("quote", "read", async ({ ctx, input }) => {
-    const itemIds = input.lines.flatMap((line) => (line.kind === "item" ? [line.itemId] : []));
-    const comboIds = input.lines.flatMap((line) => (line.kind === "combo" ? [line.comboId] : []));
-    const items = await itemService.byIds({ organizationId: ctx.orgId, ids: itemIds });
-    const combos = await Promise.all(
-      comboIds.map((id) => comboService.byId({ organizationId: ctx.orgId, id })),
-    );
+    const organizationId = ctx.orgId;
+    const itemIds = [
+      ...new Set(input.lines.flatMap((line) => (line.kind === "item" ? [line.itemId] : []))),
+    ];
+    const variantIds = [
+      ...new Set(
+        input.lines.flatMap((line) =>
+          line.kind === "item" && line.variantId !== undefined ? [line.variantId] : [],
+        ),
+      ),
+    ];
+    const comboIds = [
+      ...new Set(input.lines.flatMap((line) => (line.kind === "combo" ? [line.comboId] : []))),
+    ];
+    // Independent reads, together. Only the tax rates wait, because they are named by the
+    // items and combos that come back.
+    const [items, variants, modifiers, combos, structure] = await Promise.all([
+      itemService.byIds({ organizationId, ids: itemIds }),
+      itemService.variantsByIds({ organizationId, ids: variantIds }),
+      modifierService.forItems({ organizationId, itemIds }),
+      comboService.byIds({ organizationId, ids: comboIds }),
+      comboService.structureFor({ organizationId, comboIds }),
+    ]);
     const taxes = await taxService.byIds({
-      organizationId: ctx.orgId,
+      organizationId,
       ids: [
         ...items.flatMap((row) => (row.taxRateId === null ? [] : [row.taxRateId])),
-        ...combos.flatMap((row) => (row?.taxRateId == null ? [] : [row.taxRateId])),
+        ...combos.flatMap((row) => (row.taxRateId === null ? [] : [row.taxRateId])),
       ],
     });
+    const catalogue: Catalogue = {
+      items: new Map(items.map((row) => [row.id, row])),
+      variants: new Map(variants.map((row) => [row.id, row])),
+      modifiers,
+      combos: new Map(combos.map((row) => [row.id, row])),
+      structure,
+      taxes,
+    };
 
-    const lines: Array<PricedItemLine | PricedComboLine> = [];
-    for (const line of input.lines) {
-      lines.push(
-        line.kind === "item"
-          ? await priceItemLine(ctx.orgId, line, taxes)
-          : await priceComboLine(ctx.orgId, line, taxes),
-      );
-    }
+    const lines: Array<PricedItemLine | PricedComboLine> = input.lines.map((line) =>
+      line.kind === "item" ? priceItemLine(line, catalogue) : priceComboLine(line, catalogue),
+    );
 
     /** Parent lines only. Combo children are zero and adding them would double-count. */
     const subtotalPaise = lines.reduce((sum, line) => sum + line.lineTotalPaise, 0);

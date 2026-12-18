@@ -4,36 +4,87 @@
  * WHY    A revoked code, an expired one and a mistyped one all look identical here. That is
  *        deliberate: telling somebody which of the three it was tells whoever is probing.
  *        What it does say is the one useful thing - ask a member of staff.
- * HOW    One notice behind two callers, so the guest surface and the hosted card page
- *        cannot drift into saying different amounts about the same class of failure.
- * WHERE  apps/web/src/app/q/[token], apps/web/src/app/c/[slug]
+ * HOW    One notice behind three callers, so the guest surface and the hosted card page
+ *        cannot drift into saying different amounts about the same class of failure. Each
+ *        names its next step; only the staff-facing two can offer a button, because the
+ *        guest's next step is a person, not a page.
+ * HOW    A client leaf so it speaks the visitor's language: every caller wraps it in the
+ *        guest locale provider, seeded from the request, so it is already in that language
+ *        when it streams in. The language menu sits under the notice - somebody who landed
+ *        here in a language they cannot read must still be able to find theirs.
+ * WHERE  apps/web/src/app/q/[token], apps/web/src/app/q/failed, apps/web/src/app/c/[slug]
  */
-import { Card, CardContent } from "@foodos/ui/card";
-import type { LucideIcon } from "lucide-react";
-import { Printer, ScanLine, UserCog } from "lucide-react";
+"use client";
+
+import { NAV_ITEMS } from "@foodos/registry";
+import { Button } from "@foodos/ui/button";
+import { Card } from "@foodos/ui/card";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@foodos/ui/empty";
+import { Skeleton } from "@foodos/ui/skeleton";
+import { PrinterIcon, QrCodeIcon, UserSettings01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import Link from "next/link";
+
+import { route } from "@/components/nav-links";
+import { LanguageMenu } from "@/features/table/guest-chrome";
+import { useCopy } from "@/features/table/i18n/locale-provider";
+
+/** Registry-derived, never typed out: where staff land, and where cards are designed. */
+const DASHBOARD_HREF = NAV_ITEMS[0]?.href;
+const DESIGNER_HREF = NAV_ITEMS.find((item) => item.resource === "cardDesign")?.href;
 
 function FailureNotice({
-  icon: Icon,
+  icon,
   title,
   detail,
+  children,
 }: {
-  icon: LucideIcon;
+  icon: IconSvgElement;
   title: string;
   detail: string;
+  children?: React.ReactNode;
 }) {
   return (
     <main className="flex min-h-dvh items-center justify-center bg-surface p-6">
       <Card className="w-full max-w-sm">
-        <CardContent className="space-y-3 p-8 text-center">
-          <div
-            className="mx-auto flex size-11 items-center justify-center rounded-full bg-secondary text-muted-foreground"
-            aria-hidden="true"
-          >
-            <Icon className="size-5" />
-          </div>
-          <h1 className="font-semibold text-foreground text-lg">{title}</h1>
-          <p className="text-muted-foreground text-sm">{detail}</p>
-        </CardContent>
+        <Empty className="px-6 py-8">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <HugeiconsIcon icon={icon} strokeWidth={2} />
+            </EmptyMedia>
+            <EmptyTitle>
+              <h1>{title}</h1>
+            </EmptyTitle>
+            <EmptyDescription>{detail}</EmptyDescription>
+          </EmptyHeader>
+          {children === undefined ? null : <EmptyContent>{children}</EmptyContent>}
+        </Empty>
+        <div className="flex justify-center pb-2">
+          <LanguageMenu />
+        </div>
+      </Card>
+    </main>
+  );
+}
+
+/** The same card, empty, while the visitor's language is read - so no words flash in another. */
+export function FailureNoticeSkeleton() {
+  return (
+    <main className="flex min-h-dvh items-center justify-center bg-surface p-6" aria-busy="true">
+      <Card className="w-full max-w-sm">
+        <div className="flex flex-col items-center gap-3 px-6 py-8">
+          <Skeleton className="size-10 rounded-xl" />
+          <Skeleton className="h-5 w-48" />
+          <Skeleton className="h-4 w-60" />
+          <Skeleton className="h-4 w-40" />
+        </div>
       </Card>
     </main>
   );
@@ -49,12 +100,11 @@ function FailureNotice({
  * screens.
  */
 export function ScanFailed() {
+  const { t } = useCopy();
   return (
-    <FailureNotice
-      icon={ScanLine}
-      title="This code isn't active"
-      detail="It may have been replaced. Please ask a member of staff and they will sort you out."
-    />
+    <FailureNotice icon={QrCodeIcon} title={t("scan.inactiveTitle")} detail={t("scan.inactive")}>
+      <p className="text-muted-foreground text-xs">{t("scan.newerCode")}</p>
+    </FailureNotice>
   );
 }
 
@@ -64,12 +114,19 @@ export function ScanFailed() {
  * same thing, so the page cannot be used to find out which of the three is true.
  */
 export function CardUnavailable() {
+  const { t } = useCopy();
   return (
-    <FailureNotice
-      icon={Printer}
-      title="This card isn't available"
-      detail="It may have been renamed, replaced or removed. Open the card designer to find the one you want."
-    />
+    <FailureNotice icon={PrinterIcon} title={t("scan.cardTitle")} detail={t("scan.card")}>
+      {DESIGNER_HREF === undefined ? null : (
+        <Button
+          size="touch"
+          className="h-auto min-h-11 whitespace-normal py-2 text-center leading-snug"
+          render={<Link href={route(DESIGNER_HREF)} />}
+        >
+          {t("scan.openDesigner")}
+        </Button>
+      )}
+    </FailureNotice>
   );
 }
 
@@ -82,11 +139,19 @@ export function CardUnavailable() {
  * from concluding that the code is broken.
  */
 export function StaffOnGuestSurface() {
+  const { t } = useCopy();
   return (
-    <FailureNotice
-      icon={UserCog}
-      title="You're signed in as staff"
-      detail="The customer view opens for guests, not staff accounts. Open this link in a private window or on a phone, or sign out first."
-    />
+    <FailureNotice icon={UserSettings01Icon} title={t("scan.staffTitle")} detail={t("scan.staff")}>
+      {DASHBOARD_HREF === undefined ? null : (
+        <Button
+          variant="outline"
+          size="touch"
+          className="h-auto min-h-11 whitespace-normal py-2 text-center leading-snug"
+          render={<Link href={route(DASHBOARD_HREF)} />}
+        >
+          {t("scan.backToDashboard")}
+        </Button>
+      )}
+    </FailureNotice>
   );
 }
